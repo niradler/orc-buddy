@@ -2,6 +2,10 @@
 
 Review [ORC](https://github.com/niradler/orc) notifications and answer requests on a Freenove FNK0104B. This repository includes the firmware, bridge, simulator and wireless adapter. The bridge uses the published `@orcai/sdk` and ORC API. It needs no custom ORC build.
 
+## Quick start
+
+Download the source and the FNK0104B firmware bundle from [Releases](https://github.com/niradler/orc-buddy/releases). Extract both. Follow [the flashing guide](docs/firmware.md) for a new board or an update. The source checkout supplies the computer-side bridge.
+
 ## Connect to ORC
 
 Install Bun 1.4 or later. Windows USB also requires Node.js on PATH. From this checkout, run `bun install --frozen-lockfile`. Flash new boards using the instructions below.
@@ -18,7 +22,7 @@ The display shows live session counts, active work, daily token usage and alerts
 
 Tap **ORC** in the top left to switch between portrait and landscape, even when offline. Buddy remembers the layout after a restart. Turning the display during confirmation cancels the selection. Review the request again to send a response.
 
-## Install the firmware
+## Build firmware from source
 
 Update the ORC bridge before flashing Buddy. This target is the 2.8-inch, 240×320 ILI9341 ESP32-S3 with FT6336U capacitive touch, 16 MB flash and 8 MB octal PSRAM. Other boards can use different wiring.
 
@@ -42,10 +46,10 @@ For Bluetooth, pair first and run `python radio.py --ble --bridge bun bridge/dem
 ## Answer a request
 
 1. Open **Inbox**. Use **Next** and **Prev** to move between requests.
-2. For a permission, check the action and choose **Allow** or **Deny**. For a single-choice question, use **>** to cycle through options and tap the one you want.
+2. If **Read more** appears, tap through every page. Rotating the screen restarts the review. For a permission, check the action and choose **Allow** or **Deny**. For a single-choice question, use **>** to cycle through options and tap the one you want.
 3. Check the confirmation screen. Hold the action for one second and release. Wait for **Saved in ORC**. **Waiting for ORC** means your response is still pending. If you see **Verify in ORC** or **Check ORC**, check the original request there. Buddy blocks repeat submissions while the item remains on screen.
 
-Long or unsupported text, complex actions, free text, multiple selections and native terminal waits require review in ORC. Secret requests stay off the device. Anyone holding a paired Buddy can act on displayed requests. Keep the device and its USB connection trusted. Restrict a bridge with `--project <id>` to avoid showing unrelated work. Account-wide token usage is hidden in this mode.
+Text that cannot be shown completely, complex actions, free text, multiple selections and native terminal waits require review in ORC. Secret questions stay off the device. Commands and notifications may still contain sensitive text. Anyone holding a paired Buddy can act on displayed requests. Keep the device and its USB connection trusted. Restrict a bridge with `--project <id>` to avoid showing unrelated work. Account-wide token usage is hidden in this mode.
 
 ## Wireless pairing
 
@@ -71,6 +75,8 @@ Run `python radio.py --pair COM3` with the serial bridge stopped. This replaces 
 For a paired Buddy, stop the bridge and run `python radio.py --ble --setup-wifi` to configure Wi-Fi over encrypted Bluetooth. To configure it during USB pairing, use `python radio.py --pair COM3 --setup-wifi` and enter a 2.4 GHz network and password at the prompts. The board shows its address when offline. Run `python radio.py --wifi <device-ip>`. The computer connects to TCP port 7718 on the board. Use a trusted network. USB recovery without `--setup-wifi` clears the saved network and all previous pairings. The pairing key and Wi-Fi settings are stored in device flash without hardware-backed encryption.
 
 ### Run the bridge
+
+For automatic recovery on a trusted network, run `python radio.py --ble --fallback-wifi <device-ip>`. The bridge starts on Bluetooth. After a disconnect or timeout it tries the other link, authenticates again and stays on the working link. It never retries a tap across connections. Check ORC before repeating an interrupted decision. Bluetooth discovery and timeouts can take tens of seconds. Use Wi-Fi directly if Bluetooth is unreliable.
 
 Use one bridge at a time. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
 

@@ -25,6 +25,7 @@ export const BuddyNeedsYouSchema = z
      * native terminal waits as `native:<sessionId>` (display-only).
      */
     id: z.string().min(1).max(300),
+    version: z.number().int().positive().optional(),
     kind: z.enum(["approval", "question", "native"]),
     title: z.string().max(200),
     hint: z.string().max(300),
@@ -74,6 +75,7 @@ export const BuddyCommandSchema = z.discriminatedUnion("cmd", [
     .object({
       cmd: z.literal("respond"),
       seq: actionSeq,
+      version: z.number().int().positive().optional(),
       id: z.string().min(1).max(300),
       decision: z.enum(["approve", "deny"]),
     })
@@ -82,6 +84,7 @@ export const BuddyCommandSchema = z.discriminatedUnion("cmd", [
     .object({
       cmd: z.literal("answer"),
       seq: actionSeq,
+      version: z.number().int().positive().optional(),
       id: z.string().min(1).max(300),
       choice: z.string().min(1).max(2000),
     })

@@ -250,7 +250,11 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
     const request = humanRequests.find((candidate) => candidate.id === id);
     if (request?.status !== "pending") throw new Error("Request is no longer pending.");
     if (request.input.kind !== "approval") throw new Error("Request is not an approval.");
-    await api.respondHuman(id, { kind: "approval", approved: decision === "approve" });
+    await api.respondHuman(
+      id,
+      { kind: "approval", approved: decision === "approve" },
+      request.version,
+    );
   }
 
   async function handleAnswer(id: string, choice: string): Promise<void> {
@@ -270,7 +274,7 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
     if (request.input.kind !== "question") throw new Error("Request is not a question.");
     if (request.input.choices.length && !request.input.choices.includes(choice))
       throw new Error("Choice is not one of the offered options.");
-    await api.respondHuman(id, { kind: "question", answer: choice });
+    await api.respondHuman(id, { kind: "question", answer: choice }, request.version);
   }
 
   const inFlight = new Set<string>();
@@ -306,6 +310,7 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
           const item = last?.needs_you.find((entry) => entry.id === command.id);
           if (
             !item?.actionable ||
+            (command.version !== undefined && item.version !== command.version) ||
             (command.cmd === "respond"
               ? item.kind !== "approval"
               : item.kind !== "question" || !item.choices?.includes(command.choice))

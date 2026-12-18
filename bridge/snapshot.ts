@@ -1,4 +1,5 @@
 import type { LiveSession, OrcNotification } from "@orcai/sdk";
+import { z } from "zod";
 import {
   BUDDY_PROTOCOL_VERSION,
   type BuddyMood,
@@ -63,6 +64,42 @@ function projectName(projects: { id: string; name: string }[], id: string | null
   return truncate(projects.find((project) => project.id === id)?.name ?? id, 80);
 }
 
+// Codex sends execution metadata alongside the command. Keep new permission
+// scopes display-only, and only offer the one-time decision for a matching item.
+const codexCommand = z
+  .strictObject({
+    kind: z.literal("command"),
+    command: z.string().min(1),
+    cwd: z.string().min(1),
+    itemId: z.string().min(1),
+    threadId: z.string().optional(),
+    turnId: z.string().optional(),
+    startedAtMs: z.number().nullish(),
+    environmentId: z.string().nullish(),
+    reason: z.string().nullish(),
+    commandActions: z.array(z.unknown()).optional(),
+    proposedExecpolicyAmendment: z.array(z.string()).nullish(),
+    availableDecisions: z.array(z.unknown()).refine((values) => values.includes("accept")),
+    item: z.strictObject({
+      type: z.literal("commandExecution"),
+      source: z.literal("agent"),
+      id: z.string(),
+      command: z.string(),
+      cwd: z.string(),
+      pluginId: z.null().optional(),
+      scriptPath: z.null().optional(),
+      processId: z.string().nullish(),
+      status: z.literal("inProgress").optional(),
+      commandActions: z.array(z.unknown()).optional(),
+      aggregatedOutput: z.null().optional(),
+      exitCode: z.null().optional(),
+      durationMs: z.null().optional(),
+      startedAtMs: z.number().nullish(),
+      completedAtMs: z.null().optional(),
+    }),
+  })
+  .refine((v) => v.item.id === v.itemId && v.item.command === v.command && v.item.cwd === v.cwd);
+
 function humanRequestItems(
   requests: HumanRequest[],
   projects: { id: string; name: string }[],
@@ -80,12 +117,17 @@ function humanRequestItems(
         action &&
         typeof command === "string" &&
         command.length > 0 &&
-        Object.keys(action.input).length === 1;
+        (Object.keys(action.input).length === 1 ||
+          (input.origin.backend === "codex" &&
+            action.tool === "command" &&
+            action.input.cwd === action.cwd &&
+            codexCommand.safeParse(action.input).success));
       const hint = supported
         ? `${action.host} ${action.cwd} | ${action.tool}: ${command}`
         : "Open ORC for full action details";
       items.push({
         id: request.id,
+        version: request.version,
         kind: "approval",
         title: truncate(input.title ?? "Approval needed", 200),
         hint: truncate(hint, 300),
@@ -95,6 +137,7 @@ function humanRequestItems(
     } else if (input.kind === "question") {
       items.push({
         id: request.id,
+        version: request.version,
         kind: "question",
         title: truncate(input.title ?? "Question", 200),
         hint: truncate(input.prompt, 300),

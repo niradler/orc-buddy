@@ -47,7 +47,7 @@ type FakeState = {
 
 function fakeApi(state: FakeState) {
   const calls = {
-    respondHuman: mock(async (_id: string, _response: unknown) => {}),
+    respondHuman: mock(async (_id: string, _response: unknown, _version: number) => {}),
     chatPermission: mock(async (_runId: string, _requestId: string, _decision: string) => ({
       ok: true,
     })),
@@ -215,7 +215,11 @@ describe("runBridge", () => {
       seq: 42,
       error: "Request already in progress.",
     });
-    expect(calls.respondHuman).toHaveBeenCalledWith("req1", { kind: "approval", approved: true });
+    expect(calls.respondHuman).toHaveBeenCalledWith(
+      "req1",
+      { kind: "approval", approved: true },
+      1,
+    );
     expect(transport.sent.some((value) => (value as { ack?: string }).ack === "respond")).toBe(
       true,
     );
@@ -314,12 +318,19 @@ describe("runBridge", () => {
       waiting: [],
     });
     const bridge = await runBridge({ api, transport, debounceMs: 5, keepaliveMs: 60_000 });
-    transport.emit({ cmd: "answer", id: "req2", choice: "No" });
+    transport.emit({ cmd: "answer", id: "req2", choice: "No", version: 2 });
     await settle();
-    expect(calls.respondHuman).toHaveBeenCalledWith("req2", {
-      kind: "question",
-      answer: "No",
-    });
+    expect(calls.respondHuman).not.toHaveBeenCalled();
+    transport.emit({ cmd: "answer", id: "req2", choice: "No", version: 1 });
+    await settle();
+    expect(calls.respondHuman).toHaveBeenCalledWith(
+      "req2",
+      {
+        kind: "question",
+        answer: "No",
+      },
+      1,
+    );
     transport.emit({ cmd: "answer", id: "req2", choice: "Maybe" });
     await settle();
     const acks = transport.sent.filter((value) => (value as { ack?: string }).ack === "answer");

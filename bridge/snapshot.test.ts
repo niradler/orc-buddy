@@ -113,6 +113,46 @@ describe("session state", () => {
 });
 
 describe("composeSnapshot", () => {
+  test("Codex command metadata must match the exact command, directory and native item", () => {
+    const request = approvalRequest();
+    request.input.origin.backend = "codex";
+    const command = "bun test";
+    const native = {
+      kind: "command",
+      command,
+      cwd: "/demo",
+      itemId: "ci",
+      availableDecisions: ["accept", "cancel"],
+      item: { id: "ci", type: "commandExecution", source: "agent", command, cwd: "/demo" },
+    };
+    const project = (extra: Record<string, unknown>) => {
+      request.input.action = {
+        tool: "command",
+        host: "local",
+        cwd: "/demo",
+        input: { ...native, ...extra },
+      };
+      return compose({ humanRequests: [request] }).needs_you[0];
+    };
+    expect(project({})).toMatchObject({
+      actionable: true,
+      hint: "local /demo | command: bun test",
+    });
+    for (const change of [
+      { cwd: "/other" },
+      { networkApprovalContext: {} },
+      { additionalPermissions: {} },
+      { kind: "fileChange" },
+      { item: { ...native.item, command: "other" } },
+      { item: { ...native.item, scriptPath: "script" } },
+      { availableDecisions: ["cancel"] },
+    ]) {
+      expect(project(change).actionable).toBe(false);
+    }
+    request.input.origin.backend = "claude";
+    expect(project({}).actionable).toBe(false);
+  });
+
   test("empty fleet is idle", () => {
     const snapshot = compose();
     expect(snapshot.mood).toBe("idle");

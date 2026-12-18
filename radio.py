@@ -6,6 +6,7 @@ import base64
 import contextlib
 import getpass
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -367,6 +368,7 @@ async def relay(args):
         finally:
             for task in tasks:
                 task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             if proc.returncode is None:
                 proc.stdin.close()
                 try:
@@ -393,6 +395,12 @@ async def main():
         help="Replace this computer's previous Buddy key",
     )
     mode.add_argument("--wifi", metavar="DEVICE_IP")
+    parser.add_argument(
+        "--fallback-wifi",
+        type=ipaddress.IPv4Address,
+        metavar="DEVICE_IP",
+        help="Alternate BLE and Wi-Fi on live bridge disconnects, starting with BLE",
+    )
     parser.add_argument("--setup-wifi", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--volume", type=int, metavar="0..100", choices=range(101))
@@ -410,6 +418,10 @@ async def main():
         help="Command to launch the bridge, before --stdio",
     )
     args = parser.parse_args()
+    if args.fallback_wifi and (
+        not args.ble or args.check or args.setup_wifi or controls(args)
+    ):
+        parser.error("--fallback-wifi requires a live --ble bridge without controls")
     if args.pair_ble:
         if (
             args.setup_wifi
@@ -440,6 +452,10 @@ async def main():
     if args.setup_wifi or controls(args):
         await relay(args)
         return
+    await maintain_link(args)
+
+
+async def maintain_link(args):
     while True:
         try:
             await relay(args)
@@ -447,8 +463,11 @@ async def main():
         except Exception as error:
             if args.check:
                 raise
+            if args.fallback_wifi:
+                args.wifi = None if args.wifi else str(args.fallback_wifi)
+            transport = "Wi-Fi" if args.wifi else "BLE"
             print(
-                f"Link lost ({type(error).__name__}). Reconnecting in 4 seconds.",
+                f"Link lost ({type(error).__name__}). Trying {transport} in 4 seconds.",
                 file=sys.stderr,
             )
             await asyncio.sleep(4)

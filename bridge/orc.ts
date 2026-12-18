@@ -132,13 +132,13 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
       const local = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
       return history.daily.find((day) => day.date === local)?.tokens ?? null;
     },
-    /** Reads the current version first: respond is optimistic-locked on it. */
+    /** Pass the reviewed version so ORC rejects intervening changes. */
     respondHuman: async (
       id: string,
       response: Extract<HumanResponse, { kind: "approval" | "question" }>,
+      version: number,
     ): Promise<void> => {
-      const request = unwrap(await client.humanRequests.get(id));
-      unwrap(await client.humanRequests.respond(id, request.version, response));
+      unwrap(await client.humanRequests.respond(id, version, response));
     },
     chatPermission: (runId: string, requestId: string, decision: "approved" | "denied") =>
       raw<{ ok: boolean }>("POST", `/chat/runs/${encodeURIComponent(runId)}/permission`, {

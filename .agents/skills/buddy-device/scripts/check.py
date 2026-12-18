@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import secrets
 import time
 from pathlib import Path
 
@@ -13,9 +14,16 @@ def require(ok, message):
 
 
 def exchange(port, cmd, **fields):
-    port.write(json.dumps({"cmd": cmd, **fields}).encode() + b"\n")
+    if cmd == "status":
+        fields["probe"] = secrets.randbits(32)
+    packet = json.dumps({"cmd": cmd, **fields}).encode() + b"\n"
+    port.write(packet)
     until = time.monotonic() + 5
+    retry = time.monotonic() + 1
     while time.monotonic() < until:
+        if cmd == "status" and time.monotonic() >= retry:
+            port.write(packet)
+            retry = time.monotonic() + 1
         line = port.readline()
         if cmd == "panel" and line.strip() == b"LCD matches 300/300":
             return
@@ -24,6 +32,8 @@ def exchange(port, cmd, **fields):
         except ValueError:
             continue
         if isinstance(row, dict) and row.get("ack") == cmd:
+            if cmd == "status" and row.get("probe") != fields["probe"]:
+                continue
             require(row.get("ok") is True, f"Board rejected {cmd}")
             return row
     raise RuntimeError(

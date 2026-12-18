@@ -5,13 +5,36 @@ import hmac
 import secrets
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from radio import Outbox, Pairing, Session, controls
+from radio import Outbox, Pairing, Session, controls, maintain_link
+
+
+class ReconnectTest(unittest.IsolatedAsyncioTestCase):
+    async def test_fallback_closes_each_link_before_switching(self):
+        seen = []
+
+        async def relay(args):
+            seen.append(args.wifi)
+            if len(seen) < 3:
+                raise TimeoutError
+
+        args = SimpleNamespace(wifi=None, check=False, fallback_wifi="192.0.2.1")
+        with patch("radio.relay", relay), patch("radio.asyncio.sleep"):
+            await maintain_link(args)
+        self.assertEqual(seen, [None, "192.0.2.1", None])
+
+    async def test_one_shot_never_retries(self):
+        args = SimpleNamespace(wifi=None, check=True, fallback_wifi=None)
+        with patch("radio.relay", side_effect=ConnectionError) as attempt:
+            with self.assertRaises(ConnectionError):
+                await maintain_link(args)
+            attempt.assert_awaited_once()
 
 
 class RadioTest(unittest.TestCase):
