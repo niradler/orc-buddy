@@ -235,9 +235,11 @@ class Outbox:
         self.ready = asyncio.Event()
         self.replies = deque()
         self.snapshot = None
+        self.sent_at = None
         self.deadline = None
 
     def acknowledged(self):
+        self.sent_at = None
         self.deadline = None
         self.ready.set()
 
@@ -263,6 +265,7 @@ class Outbox:
             line = self.replies.popleft()
         else:
             line, self.snapshot = self.snapshot, None
+            self.sent_at = time.monotonic()
             self.deadline = asyncio.get_running_loop().time() + 18
         if not self.replies and (self.snapshot is None or self.deadline is not None):
             self.ready.clear()
@@ -342,6 +345,12 @@ async def relay(args):
             while line := await asyncio.wait_for(reader.readline(), 35):
                 data = session.unpack(line)
                 if json.loads(data).get("ack") == "snapshot":
+                    if getattr(args, "observe", None) and outbox.sent_at is not None:
+                        args.observe(
+                            "ack",
+                            args.wifi,
+                            round((time.monotonic() - outbox.sent_at) * 1000),
+                        )
                     outbox.acknowledged()
                     print("Buddy received live snapshot", file=sys.stderr)
                 proc.stdin.write(data + b"\n")
@@ -458,9 +467,13 @@ async def main():
 async def maintain_link(args):
     while True:
         try:
+            if getattr(args, "observe", None):
+                args.observe("connecting", args.wifi)
             await relay(args)
             return
         except Exception as error:
+            if getattr(args, "observe", None):
+                args.observe("retrying", args.wifi)
             if args.check:
                 raise
             if args.fallback_wifi:
