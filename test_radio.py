@@ -2,8 +2,11 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import json
 import secrets
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -12,7 +15,24 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from background import record
 from radio import Outbox, Pairing, Session, controls, maintain_link
+
+
+class StatusTest(unittest.TestCase):
+    def test_status_overwrites_only_public_connection_metadata(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "state.json"
+            with patch("background.STATUS", path):
+                record("ack", "192.0.2.10", 64)
+                row = json.loads(path.read_text())
+                self.assertEqual(set(row), {"pid", "time", "event", "link", "ms"})
+                self.assertEqual((row["link"], row["ms"]), ("Wi-Fi", 64))
+                record("connecting", None)
+                row = json.loads(path.read_text())
+                self.assertEqual(
+                    (row["event"], row["link"], row["ms"]), ("connecting", "BLE", None)
+                )
 
 
 class ReconnectTest(unittest.IsolatedAsyncioTestCase):

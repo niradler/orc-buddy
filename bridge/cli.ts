@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { type BuddyTransport, runBridge } from "./bridge";
 import { createBuddyApi } from "./orc";
 import { BUDDY_PROTOCOL_VERSION, LineDecoder } from "./protocol";
+import { addStartupCommands } from "./startup";
 import { listSerialPorts, openSerialTransport } from "./transports/serial";
 import { createSimulatorTransport } from "./transports/simulate";
 
@@ -88,6 +89,7 @@ export function buddyCommand(): Command {
       await bridge.done;
     });
 
+  addStartupCommands(command);
   command.addHelpText(
     "after",
     `\nWire protocol v${BUDDY_PROTOCOL_VERSION}: https://github.com/niradler/orc-buddy\nQuick start without hardware: bun run buddy --simulate`,
