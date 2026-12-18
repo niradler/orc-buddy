@@ -234,10 +234,17 @@ class Outbox:
         self.ready = asyncio.Event()
         self.replies = deque()
         self.snapshot = None
+        self.deadline = None
+
+    def acknowledged(self):
+        self.deadline = None
+        self.ready.set()
 
     def put(self, line):
         if "sessions" in json.loads(line):
             self.snapshot = line
+            if self.deadline is not None:
+                return
         else:
             if len(self.replies) >= 64:
                 raise ConnectionError("Backlog of device replies")
@@ -245,12 +252,18 @@ class Outbox:
         self.ready.set()
 
     async def get(self):
-        await self.ready.wait()
+        # One authenticated snapshot at a time. Action replies may bypass
+        # the wait. Reconnect before Buddy expires a silent feed at 30s.
+        while not self.replies and (self.snapshot is None or self.deadline is not None):
+            self.ready.clear()
+            async with asyncio.timeout_at(self.deadline):
+                await self.ready.wait()
         if self.replies:
             line = self.replies.popleft()
         else:
             line, self.snapshot = self.snapshot, None
-        if not self.replies and self.snapshot is None:
+            self.deadline = asyncio.get_running_loop().time() + 18
+        if not self.replies and (self.snapshot is None or self.deadline is not None):
             self.ready.clear()
         return line
 
@@ -328,6 +341,7 @@ async def relay(args):
             while line := await asyncio.wait_for(reader.readline(), 35):
                 data = session.unpack(line)
                 if json.loads(data).get("ack") == "snapshot":
+                    outbox.acknowledged()
                     print("Buddy received live snapshot", file=sys.stderr)
                 proc.stdin.write(data + b"\n")
                 await proc.stdin.drain()
@@ -338,7 +352,8 @@ async def relay(args):
         async def writer():
             while True:
                 # Allocate the authenticated sequence number only after scheduling.
-                await send(session.pack(await outbox.get()))
+                line = await outbox.get()
+                await asyncio.wait_for(send(session.pack(line)), 18)
 
         async def downstream():
             while line := await proc.stdout.readline():

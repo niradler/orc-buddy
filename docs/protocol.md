@@ -11,6 +11,8 @@ Run `bun run buddy --help` from this checkout. Use `--device <port>` for USB and
 
 ## Protocol v1
 
+After accepting a snapshot, Buddy sends `{"ack":"snapshot","ok":true}`. The wireless adapter sends one snapshot at a time and keeps only the newest pending update. Action replies take priority. An 18-second acknowledgement timeout triggers reconnection. Never replay a decision after a connection loss.
+
 Each snapshot carries `v`, Unix seconds `t`, `mood`, `sessions`, `needs_you`, `recent`, `unread` and `tokens_today`. The bridge sends changes and checks the API at ten-second intervals. Frames are limited to 64 KiB. Device commands are validated against the displayed items.
 
 ```json

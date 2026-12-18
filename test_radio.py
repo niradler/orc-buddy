@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -96,6 +97,37 @@ class RadioTest(unittest.TestCase):
 
 
 class SchedulingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stalled_feed_keeps_only_latest_and_allows_actions(self):
+        box = Outbox()
+        box.put(b'{"sessions":{},"t":1}')
+        await box.get()
+        box.put(b'{"sessions":{},"t":2}')
+        box.put(b'{"sessions":{},"t":3}')
+        reply = b'{"ack":"respond","seq":8}'
+        box.put(reply)
+        self.assertEqual(await box.get(), reply)
+        waiting = asyncio.create_task(box.get())
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())
+        box.acknowledged()
+        self.assertEqual(await asyncio.wait_for(waiting, 1), b'{"sessions":{},"t":3}')
+        box.deadline = asyncio.get_running_loop().time() - 1
+        async with asyncio.timeout(1):
+            with self.assertRaises(TimeoutError):
+                await box.get()
+
+    async def test_ack_before_next_refresh_clears_deadline(self):
+        box = Outbox()
+        box.put(b'{"sessions":{}}')
+        await box.get()
+        waiting = asyncio.create_task(box.get())
+        await asyncio.sleep(0)
+        box.acknowledged()
+        await asyncio.sleep(0)
+        self.assertIsNone(box.deadline)
+        box.put(b'{"sessions":{},"t":4}')
+        self.assertEqual(await asyncio.wait_for(waiting, 1), b'{"sessions":{},"t":4}')
+
     async def test_replies_precede_latest_snapshot_in_order(self):
         box = Outbox()
         box.put(b'{"sessions":{},"t":1}')
