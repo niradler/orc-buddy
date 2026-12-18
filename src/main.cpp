@@ -1,0 +1,958 @@
+#include "board.h"
+#include "link.h"
+#include "sound.h"
+#include "touch.h"
+#include "trust.h"
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#include <TFT_eSPI.h>
+
+namespace {
+TFT_eSPI lcd;
+TFT_eSprite canvas(&lcd);
+DynamicJsonDocument *state, *incoming;
+Link active = USB;
+enum Screen { Home, Inbox, Activity, Confirm };
+Screen page = Home;
+enum TrustPage { Closed, List, Pair, Compare, Forget };
+TrustPage trustPage = Closed;
+int selectedPC = -1;
+uint32_t trustSince = 0;
+Preferences displayPrefs;
+struct Layout {
+  bool wide;
+  int width() const { return wide ? 320 : 240; }
+  int height() const { return wide ? 240 : 320; }
+  int nav() const { return height() - 51; }
+  int actions() const { return wide ? 140 : 214; }
+  int half() const { return width() / 2; }
+  int confirmX() const { return wide ? 122 : 99; }
+  int nextX() const { return wide ? 218 : 167; }
+  int prevX() const { return wide ? 115 : 98; }
+  int optionX() const { return width() - 58; }
+  int content() const { return width() - 40; }
+  void map(int16_t &x, int16_t &y) const {
+    if (wide) {
+      int16_t rawX = x;
+      x = y;
+      y = SCREEN_W - 1 - rawX;
+    }
+  }
+} layout{false};
+bool orient(bool wide) {
+  layout.wide = wide;
+  lcd.setRotation(wide ? 1 : 0);
+  canvas.deleteSprite();
+  return canvas.createSprite(layout.width(), layout.height()) != nullptr;
+}
+int item = 0, choice = 0, notice = 0;
+uint32_t received, drawn, pressed, toastAt, lastTap;
+bool connected = false, muted = true, down = false, waiting = false,
+     dirty = true, hasTouch = false;
+String toast, decision, selected, requestCopy, pendingCommand, pendingId;
+uint32_t actionSeq = 0, lastResultMs = 0;
+bool uncertain = false;
+// Keep submitted inbox actions locked until ORC stops offering them, even if
+// their result arrives before the next feed update or the link drops.
+String submitted[20];
+bool submittedAlready(const String &id) {
+  if (id.isEmpty())
+    return false;
+  for (const auto &entry : submitted)
+    if (entry == id)
+      return true;
+  return false;
+}
+int16_t startX, startY;
+constexpr uint16_t bg = 0x0863, panel = 0x1106, dim = 0x9517, white = 0xefdf,
+                   mint = 0x4f79, blue = 0x655f, amber = 0xfe0a, red = 0xfb70,
+                   ink = 0x0063;
+JsonArray tasks() { return (*state)["needs_you"].as<JsonArray>(); }
+JsonArray news() { return (*state)["recent"].as<JsonArray>(); }
+void text(String s, int x, int y, uint16_t color = white, int font = 2,
+          uint8_t align = MC_DATUM) {
+  canvas.setTextDatum(align);
+  canvas.setTextColor(color);
+  canvas.drawString(s, x, y, font);
+}
+void box(int x, int y, int w, int h, uint16_t color, int radius = 10) {
+  canvas.fillRoundRect(x, y, w, h, radius, color);
+}
+void button(String label, int x, int y, int w, uint16_t color = panel) {
+  box(x, y, w, 41, color);
+  canvas.setFreeFont(&FreeSansBold9pt7b);
+  text(label, x + w / 2, y + 20, color == panel ? white : ink,
+       canvas.textWidth(label, 1) <= w - 10 ? 1 : 2);
+  canvas.setTextFont(2);
+}
+void message(String s) {
+  toast = s;
+  toastAt = millis();
+  dirty = true;
+}
+String compact(long n) {
+  if (n >= 1000000)
+    return String(n / 1000000.f, 1) + "M";
+  if (n >= 1000)
+    return String(n / 1000.f, 1) + "k";
+  return String(n);
+}
+bool printable(String s) {
+  for (char c : s)
+    if (c < 32 || c > 126)
+      return false;
+  return true;
+}
+String fit(String s, int width, int font = 2) {
+  if (canvas.textWidth(s, font) <= width)
+    return s;
+  while (s.length() && canvas.textWidth(s + "...", font) > width)
+    s.remove(s.length() - 1);
+  return s + "...";
+}
+bool wrap(String s, int y, int lines, uint16_t color = white) {
+  bool valid = printable(s);
+  for (int row = 0; row < lines && s.length(); row++) {
+    int count = 0, space = 0;
+    while (count < int(s.length()) &&
+           canvas.textWidth(s.substring(0, count + 1), 2) <= layout.content()) {
+      if (s[count] == ' ')
+        space = count + 1;
+      count++;
+    }
+    if (count < int(s.length()) && space)
+      count = space;
+    if (!count)
+      return false;
+    if (row == lines - 1 && count < int(s.length())) {
+      text(fit(s, layout.content()), 20, y, color, 2, ML_DATUM);
+      return false;
+    }
+    text(s.substring(0, count), 20, y, color, 2, ML_DATUM);
+    s.remove(0, count);
+    y += 18;
+  }
+  return valid && s.isEmpty();
+}
+void sparkle(int x, int y, int size, uint16_t color) {
+  for (int i = -size; i <= size; i++) {
+    int w = 1 + (size - abs(i)) * (size - abs(i)) / (size * 3);
+    canvas.drawFastHLine(x - w, y + i, w * 2 + 1, color);
+  }
+}
+void face(String mood, uint16_t accent) {
+  const int cx = layout.wide ? 90 : 120;
+  const int orbit = layout.wide ? 79 : 97;
+  float t = millis() / 560.f;
+  int y = 96 + int(4 * sin(t));
+  int look = mood == "busy" ? int(6 * sin(2 * t)) : 0;
+  bool blink = (millis() % 3600) < 145;
+  for (int r = 61; r > 28; r -= 2)
+    canvas.fillEllipse(cx, 96, orbit - 55 + r, r,
+                       canvas.alphaBlend((61 - r) * 2, accent, bg));
+  for (int i = 0; i < 36; i++) {
+    float a = i * PI / 18;
+    int radius = i % 3 ? 2 : 4;
+    uint16_t shade =
+        canvas.alphaBlend(45 + int(40 * (1 + cos(a * 2 - t))), accent, bg);
+    canvas.drawLine(cx + int(orbit * cos(a)), 96 + int(57 * sin(a)),
+                    cx + int((orbit + radius) * cos(a)),
+                    96 + int((57 + radius) * sin(a)), shade);
+  }
+  for (int i = 0; i < 6; i++) {
+    float a = t * .48f + i * PI / 3;
+    canvas.fillCircle(cx + int((orbit - 12) * cos(a)), 96 + int(53 * sin(a)),
+                      i % 2 ? 2 : 1, i % 2 ? accent : dim);
+  }
+  sparkle(cx - orbit + 8, y - 30, 4 + int(2 * cos(t)), accent);
+  sparkle(cx + orbit - 10, y + 22, 5, white);
+  canvas.fillEllipse(cx, 150, 40 + int(4 * sin(t)), 4, 0x1148);
+  canvas.drawWideLine(cx, y - 34, cx + 8, y - 49, 4, dim);
+  canvas.fillCircle(cx + 8, y - 49, 6, accent);
+  canvas.fillCircle(cx + 6, y - 51, 2, white);
+  box(cx - 68, y - 14, 136, 30, accent, 9);
+  box(cx - 60, y - 37, 120, 77, 0x84b6, 29);
+  box(cx - 60, y - 39, 120, 74, white, 29);
+  box(cx - 52, y - 30, 104, 58, 0x21cc, 23);
+  box(cx - 50, y - 28, 100, 54, ink, 22);
+  for (int x : {cx - 21, cx + 21}) {
+    if (blink || !connected)
+      box(x - 9, y, 18, 4, accent, 2);
+    else if (mood == "celebrate") {
+      canvas.drawWideLine(x - 8, y, x, y - 8, 4, accent);
+      canvas.drawWideLine(x, y - 8, x + 8, y, 4, accent);
+    } else {
+      box(x - 6 + look, y - 14, 13, 23, accent, 6);
+      canvas.fillCircle(x - 2 + look, y - 9, 2, white);
+    }
+    canvas.drawFastHLine(x - 7, y + 13, 14, 0x3aaf);
+  }
+  if (mood == "attention")
+    canvas.drawCircle(cx, y + 9, 4, accent);
+  else if (mood == "error")
+    canvas.drawFastHLine(cx - 6, y + 10, 13, red);
+  else
+    for (int i = -6; i <= 6; i++)
+      canvas.fillCircle(cx + i, y + 11 - i * i / 10, 1, accent);
+}
+void home() {
+  String mood = connected ? (*state)["mood"].as<String>() : "offline";
+  uint16_t accent = mood == "attention" ? amber
+                    : mood == "error"   ? red
+                    : mood == "busy"    ? blue
+                                        : mint;
+  face(mood, accent);
+  String label = !connected            ? "Standing by"
+                 : mood == "attention" ? "Needs you"
+                 : mood == "busy"      ? "Working"
+                 : mood == "celebrate" ? "All done!"
+                 : mood == "error"     ? "Check ORC"
+                                       : "All clear";
+  canvas.setFreeFont(&FreeSansBold12pt7b);
+  text(label, layout.wide ? 90 : 120, layout.wide ? 168 : 174, accent, 1);
+  canvas.setTextFont(2);
+  if (!connected) {
+    if (layout.wide) {
+      box(182, 48, 128, 117, panel);
+      text("Start the", 246, 72, dim);
+      text("ORC bridge", 246, 94, mint);
+      text("USB / BLE / WiFi", 246, 132, white);
+      String ip = stationAddress();
+      text(ip.length() ? ip : "Waiting for live data", 160, 210, dim);
+      return;
+    }
+    text("Start the ORC bridge", 120, 213);
+    text("USB   /   Bluetooth   /   WiFi", 120, 236, dim);
+    String ip = stationAddress();
+    text(ip.length() ? ip : "Waiting for live data", 120, 280, dim);
+    return;
+  }
+  if (layout.wide)
+    box(182, 42, 128, 136, panel);
+  else
+    box(10, 198, 220, 60, panel);
+  auto stats = (*state)["sessions"];
+  String values[] = {compact(stats["total"] | 0), compact(stats["working"] | 0),
+                     (*state)["tokens_today"].isNull()
+                         ? "--"
+                         : compact((*state)["tokens_today"] | 0L)};
+  const char *labels[] = {"Sessions", "Active", "Tokens"};
+  for (int i = 0; i < 3; i++) {
+    if (layout.wide) {
+      int y = 65 + i * 45;
+      if (i)
+        canvas.drawFastHLine(192, y - 23, 108, 0x222a);
+      text(labels[i], 192, y, dim, 2, ML_DATUM);
+      text(values[i], 300, y, white,
+           canvas.textWidth(values[i], 4) <= 49 ? 4 : 2, MR_DATUM);
+      continue;
+    }
+    int x = 47 + i * 73;
+    if (i)
+      canvas.drawFastVLine(x - 37, 211, 34, 0x222a);
+    text(values[i], x, 216, white, canvas.textWidth(values[i], 4) > 70 ? 2 : 4);
+    text(labels[i], x, 241, dim);
+  }
+  button("Inbox  " + String(tasks().size()), 10, layout.nav(),
+         layout.half() - 13, tasks().size() ? amber : panel);
+  button("Feed  " + compact((*state)["unread"] | 0), layout.half() + 3,
+         layout.nav(), layout.half() - 13);
+}
+bool safe = false;
+void details() {
+  bool feed = page == Activity;
+  int total = feed ? news().size() : tasks().size();
+  int index = feed ? notice : item;
+  int top = layout.wide ? 36 : 75;
+  int action = layout.actions(), nav = layout.nav(), half = layout.half();
+  int titleY = top + 17, promptY = top + 40;
+  String position = total ? String(index + 1) + " / " + String(total) : "0";
+  if (layout.wide) {
+    text((feed ? String("Feed  ") : String("Inbox  ")) + position, 155, 17,
+         white);
+  } else {
+    text(feed ? "Activity" : "Inbox", 12, 52, white, 4, ML_DATUM);
+    text(position, 224, 52, dim, 2, MR_DATUM);
+  }
+  box(10, top, layout.width() - 20, action - top - 8, panel);
+  safe = false;
+  if (!total)
+    text(feed ? "No recent updates" : "You're caught up", half,
+         (top + action) / 2, mint);
+  else if (feed) {
+    auto n = news()[notice];
+    text(n["unread"].as<bool>() ? "UNREAD" : "READ", 20, titleY, mint, 2,
+         ML_DATUM);
+    wrap(n["line"].as<String>(), promptY, layout.wide ? 3 : 4);
+    if (n["unread"])
+      button("Mark read", 10, action, layout.width() - 20, mint);
+  } else {
+    auto r = tasks()[item];
+    String project = r["project"] | "ORC";
+    String title = r["title"] | "";
+    String prompt = r["hint"] | "";
+    String header = project + " / " + title;
+    text(fit(header, layout.content()), 20, titleY, amber, 2, ML_DATUM);
+    safe = wrap(prompt, promptY, layout.wide ? 3 : 5) &&
+           r["actionable"].as<bool>() && printable(header) &&
+           canvas.textWidth(header, 2) <= layout.content();
+    safe = safe && !submittedAlready(r["id"].as<String>());
+    bool approval = r["kind"] == "approval";
+    String option = r["choices"][choice] | "";
+    if (!approval && (!printable(option) ||
+                      canvas.textWidth(option, 2) > layout.optionX() - 30 ||
+                      option.isEmpty()))
+      safe = false;
+    if (page == Confirm && safe) {
+      button("Cancel", 10, action, layout.confirmX() - 16);
+      button(decision == "deny" ? "Hold to deny"
+             : approval         ? "Hold to allow"
+                                : "Hold to send",
+             layout.confirmX(), action, layout.width() - layout.confirmX() - 10,
+             decision == "deny" ? red : mint);
+      text(fit(approval ? "Check the request above" : option,
+               layout.width() - 26),
+           half, nav + 20, white);
+      if (down && startX >= layout.confirmX() && startY >= action &&
+          startY < action + 41)
+        box(layout.confirmX(), action + 43,
+            int(min(850UL, millis() - pressed) *
+                (layout.width() - layout.confirmX() - 10) / 850),
+            3, white, 1);
+      return;
+    }
+    if (!safe)
+      text("Review in ORC", half, action + 20, amber);
+    else if (approval) {
+      button("Deny", 10, action, half - 13, red);
+      button("Allow", half + 3, action, half - 13, mint);
+    } else {
+      button(option, 10, action, layout.optionX() - 16, mint);
+      button(">", layout.optionX(), action, 48);
+    }
+  }
+  button("Home", 10, nav, layout.prevX() - 16);
+  if (total > 1) {
+    button("Prev", layout.prevX(), nav, layout.nextX() - layout.prevX() - 6);
+    button("Next", layout.nextX(), nav, layout.width() - layout.nextX() - 10);
+  }
+}
+void trustScreen(TrustPage next) {
+  trustPage = next;
+  trustSince = millis();
+  dirty = true;
+  down = false;
+  toast = "";
+  page = Home;
+  requestCopy = "";
+  safe = false;
+}
+void clearFeed() {
+  connected = false;
+  state->clear();
+  page = Home;
+  dirty = true;
+}
+void drawTrust() {
+  int half = layout.half(), w = layout.width(), y = layout.nav();
+  text(trustPage == List ? "ORC  /  BLUETOOTH" : "ORC", 12, 17, mint, 2,
+       ML_DATUM);
+  if (trustPage == List) {
+    text("Trusted computers", half, 46, white, 4);
+    int step = layout.wide ? 30 : 44;
+    for (int i = 0; i < trust::capacity; i++) {
+      String label = trust::nameAt(i);
+      int top = 65 + i * step;
+      box(10, top, w - 20, step - 4, panel);
+      if (label.length()) {
+        text(fit(label, w - 67), 20, top + step / 2 - 2,
+             connectedComputer() == i ? mint : white, 2, ML_DATUM);
+        text(">", w - 26, top + step / 2 - 2, dim);
+      } else
+        text("Available", 20, top + step / 2 - 2, dim, 2, ML_DATUM);
+    }
+    button("Back", 10, y, half - 13);
+    button(trust::freeSlot() < 0 ? "Full" : "Add PC", half + 3, y, half - 13,
+           trust::freeSlot() < 0 ? panel : mint);
+    return;
+  }
+  int mid = y / 2 + 8;
+  if (trustPage == Pair) {
+    text("Ready to pair", half, mid - 48, white, 4);
+    text("On your computer, run", half, mid - 12, dim);
+    box(10, mid + 6, w - 20, 36, panel);
+    text("radio.py --pair-ble", half, mid + 24, mint);
+    text("Keep Buddy nearby", half, mid + 59, dim);
+    button("Cancel", 10, y, w - 20);
+    return;
+  }
+  bool compare = trustPage == Compare;
+  text(compare ? "Match the code" : "Forget computer?", half, mid - 49, white,
+       4);
+  String label = compare ? trust::name() : trust::nameAt(selectedPC);
+  text(fit(label, w - 18), half, mid - 18, white);
+  box(10, mid + 1, w - 20, 43, panel);
+  if (compare) {
+    String code = trust::code();
+    text(code.substring(0, 3) + "  " + code.substring(3), half, mid + 22, mint,
+         4);
+  } else
+    text("Access will be revoked", half, mid + 22, red);
+  text(compare ? "Only allow a matching code" : "Pair again to reconnect", half,
+       mid + 62, dim);
+  button(compare ? "Deny" : "Cancel", 10, y, half - 13);
+  button(compare ? "Hold: allow" : "Hold: forget", half + 3, y, half - 13,
+         compare ? mint : red);
+  if (down && startX >= half + 3 && startY >= y)
+    box(half + 3, y + 43,
+        int(min(900UL, millis() - pressed) * (half - 13) / 900), 3, white, 1);
+}
+void trustTap(int x, int y, uint32_t duration) {
+  int half = layout.half(), nav = layout.nav();
+  if (trustPage == List && y >= 65 && y < nav) {
+    int i = (y - 65) / (layout.wide ? 30 : 44);
+    if (trust::keyAt(i)) {
+      selectedPC = i;
+      trustScreen(Forget);
+    }
+    return;
+  }
+  if (y < nav || y >= nav + 41 || x < 10 || x >= layout.width() - 10)
+    return;
+  if (trustPage == List) {
+    if (x < half)
+      trustScreen(Closed);
+    else if (trust::freeSlot() >= 0) {
+      openPairing();
+      clearFeed();
+      trustScreen(Pair);
+    }
+    return;
+  }
+  bool right = x >= half + 3;
+  if (trustPage == Pair || !right) {
+    if (trustPage != Forget)
+      decidePairing(false);
+    trustScreen(List);
+    return;
+  }
+  if (duration < 900 || millis() - trustSince < 1000)
+    return;
+  if (trustPage == Compare) {
+    bool ok = decidePairing(true);
+    trustScreen(Closed);
+    message(ok ? "Computer trusted" : "Pairing failed");
+  } else if (trustPage == Forget) {
+    bool current = selectedPC == connectedComputer();
+    bool ok = revokeComputer(selectedPC);
+    if (current && ok)
+      clearFeed();
+    trustScreen(Closed);
+    message(ok ? "Access revoked" : "Could not revoke");
+  }
+}
+void draw() {
+  canvas.fillSprite(bg);
+  if (trustPage != Closed) {
+    drawTrust();
+    canvas.pushSprite(0, 0);
+    drawn = millis();
+    dirty = false;
+    return;
+  }
+  box(5, 3, 56, 28, panel, 7);
+  text("ORC", 10, 17, white, 2, ML_DATUM);
+  canvas.drawRoundRect(39, 10, 10, 15, 2, mint);
+  canvas.drawRoundRect(42, 15, 15, 10, 2, mint);
+  bool compactBar = layout.wide && page != Home;
+  if (!compactBar) {
+    canvas.fillCircle(70, 17, 3, connected ? mint : dim);
+    text(connected ? linkName(active) : "Offline", 97, 17, dim);
+  }
+  float voltage = analogReadMilliVolts(PIN_BAT_ADC) * 0.002f;
+  if (voltage > 3 && voltage < 4.35)
+    text(String(voltage, 2) + "V", layout.width() - 90, 17, dim);
+  text(muted ? "Muted" : "Sound", layout.width() - 11, 17, muted ? dim : mint,
+       2, MR_DATUM);
+  if (page == Home)
+    home();
+  else
+    details();
+  if (waiting) {
+    int y = layout.height() / 2;
+    box(layout.half() - 109, y - 35, 218, 70, panel);
+    text(millis() - lastTap < 2500 ? "Sending..." : "Waiting for ORC",
+         layout.half(), y - 12, mint, 4);
+    text("No need to tap again", layout.half(), y + 14, white);
+    box(layout.half() - 88 + int((millis() - lastTap) / 10 % 135), y + 27, 42,
+        3, mint, 1);
+  } else if (toast.length()) {
+    if (millis() - toastAt < 2000) {
+      box(layout.half() - 104, layout.height() / 2 - 25, 208, 50, blue);
+      text(toast, layout.half(), layout.height() / 2, ink);
+    } else
+      toast = "";
+  }
+  canvas.pushSprite(0, 0);
+  drawn = millis();
+  dirty = false;
+}
+void sendCommand(String cmd, String id) {
+  StaticJsonDocument<1024> doc;
+  if (waiting || (uncertain && pendingId == id))
+    return;
+  if (cmd != "read") {
+    if (submittedAlready(id))
+      return;
+    for (auto &entry : submitted) {
+      if (entry.isEmpty()) {
+        entry = id;
+        break;
+      }
+    }
+  }
+  pendingCommand = cmd;
+  pendingId = id;
+  uncertain = false;
+  if (!++actionSeq)
+    ++actionSeq;
+  doc["seq"] = actionSeq;
+  doc["cmd"] = cmd;
+  doc["id"] = id;
+  if (cmd == "respond")
+    doc["decision"] = decision;
+  if (cmd == "answer")
+    doc["choice"] = selected;
+  String out;
+  serializeJson(doc, out);
+  waiting = true;
+  lastTap = millis();
+  page = Home;
+  toast = "";
+  draw();
+  reply(active, out);
+}
+int brightness = 100;
+bool sleeping = false;
+void backlight() { ledcWrite(0, sleeping ? 0 : (brightness * 255 + 50) / 100); }
+void rotateDisplay(bool wide) {
+  if (wide == layout.wide)
+    return;
+  bool prior = layout.wide;
+  if (orient(wide))
+    displayPrefs.putBool("wide", layout.wide);
+  else if (!orient(prior))
+    ESP.restart();
+  if (page == Confirm)
+    page = Inbox;
+  safe = false;
+  requestCopy = "";
+  down = false;
+
+  dirty = true;
+}
+void setSleeping(bool value) {
+  sleeping = value;
+  if (value) {
+    page = Home;
+    requestCopy = "";
+    safe = false;
+    down = false;
+  }
+  dirty = true;
+  backlight();
+}
+bool control(JsonObjectConst d) {
+  const char *field = d["field"] | "";
+  auto v = d["value"];
+  if (d.size() != 3 || !d.containsKey("value"))
+    return false;
+  if (!strcmp(field, "volume") && v.is<int>()) {
+    if (!sound::setVolume(v.as<int>()))
+      return false;
+    displayPrefs.putUChar("volume", sound::volume);
+    return true;
+  }
+  if (!strcmp(field, "mute") && v.is<bool>()) {
+    muted = v.as<bool>();
+    dirty = true;
+    return true;
+  }
+  if (!strcmp(field, "chime") && v == true && v.is<bool>() && sound::ready &&
+      !muted && sound::volume) {
+    return sound::chime();
+  }
+  if (!strcmp(field, "brightness") && v.is<int>() && v.as<int>() >= 1 &&
+      v.as<int>() <= 100) {
+    brightness = v.as<int>();
+    backlight();
+    return true;
+  }
+  if (!strcmp(field, "sleep") && v.is<bool>()) {
+    setSleeping(v.as<bool>());
+    return true;
+  }
+  if (!strcmp(field, "orientation") && (v == "landscape" || v == "portrait")) {
+    bool wide = v == "landscape";
+    rotateDisplay(wide);
+    return layout.wide == wide;
+  }
+  return false;
+}
+void tap(int x, int y, uint32_t duration) {
+  dirty = true;
+  if (trustPage != Closed) {
+    trustTap(x, y, duration);
+    return;
+  }
+  if (y < 34 && x < 64) {
+    if (duration >= 1000 && !waiting) {
+      trustScreen(List);
+      return;
+    }
+    rotateDisplay(!layout.wide);
+    return;
+  }
+  const int action = layout.actions(), nav = layout.nav();
+  bool onAction = y >= action && y < action + 41;
+  if (y < 35 && x >= layout.width() - 60) {
+    muted = !muted;
+    if (!muted)
+      sound::chime();
+    return;
+  }
+  if (!connected || waiting || millis() - received > 30000 || toast.length())
+    return;
+  if (uncertain && page != Home && onAction &&
+      (page == Activity ? news()[notice]["id"] : tasks()[item]["id"]) ==
+          pendingId) {
+    message("Verify in ORC");
+    return;
+  }
+  if (page == Home) {
+    if (y >= nav && y < nav + 41) {
+      page = x < layout.half() ? Inbox : Activity;
+      item = notice = choice = 0;
+    }
+    return;
+  }
+  if (page == Confirm) {
+    if (onAction && x >= layout.confirmX() && duration >= 850 && safe) {
+      String current;
+      serializeJson(tasks()[item], current);
+      if (current == requestCopy)
+        sendCommand(tasks()[item]["kind"] == "approval" ? "respond" : "answer",
+                    tasks()[item]["id"].as<String>());
+      else
+        page = Home;
+    } else if (x < layout.confirmX() || !onAction)
+      page = Inbox;
+    else
+      message("Hold for 1 second");
+    return;
+  }
+  bool feed = page == Activity;
+  int count = feed ? news().size() : tasks().size();
+  if (y >= nav && y < nav + 41) {
+    if (x < layout.prevX() - 5)
+      page = Home;
+    else if (count > 1) {
+      int &i = feed ? notice : item;
+      i = (i + (x >= layout.nextX() ? 1 : count - 1)) % count;
+      choice = 0;
+    }
+  } else if (onAction && count) {
+    if (feed) {
+      if (news()[notice]["unread"])
+        sendCommand("read", news()[notice]["id"].as<String>());
+    } else if (safe) {
+      auto r = tasks()[item];
+      bool approval = r["kind"] == "approval";
+      if (!approval && x >= layout.optionX()) {
+        choice = (choice + 1) % r["choices"].size();
+        return;
+      }
+      if (approval && x > layout.half() - 4 && x < layout.half() + 3)
+        return;
+      decision = approval ? (x < layout.half() ? "deny" : "approve") : "answer";
+      selected = r["choices"][choice] | "";
+      requestCopy = "";
+      serializeJson(r, requestCopy);
+      page = Confirm;
+    }
+  }
+}
+} // namespace
+void linkEnded(Link link) {
+  if (connected && active == link) {
+    clearFeed();
+    down = false;
+    safe = false;
+    requestCopy = "";
+  }
+}
+void receiveLine(const String &line, Link link) {
+  if (deserializeJson(*incoming, line, DeserializationOption::NestingLimit(8)))
+    return;
+  auto d = incoming->as<JsonObjectConst>();
+  if (link == USB && d["cmd"] == "pair") {
+    if (pairDevice(d)) {
+      Serial.println("{\"ack\":\"pair\",\"ok\":true}");
+      Serial.flush();
+      delay(200);
+      ESP.restart();
+    } else
+      Serial.println("{\"ack\":\"pair\",\"ok\":false}");
+    return;
+  }
+  if (d["cmd"] == "control") {
+    bool ok = trustPage == Closed && control(d);
+    reply(link, ok ? R"({"ack":"control","ok":true})"
+                   : R"({"ack":"control","ok":false})");
+    return;
+  }
+  if (d["cmd"] == "network") {
+    bool ok = link == BLE && d.size() == 3 && configureNetwork(d);
+    reply(link, ok ? R"({"ack":"network","ok":true})"
+                   : R"({"ack":"network","ok":false})");
+    incoming->clear();
+    if (ok) {
+      delay(450);
+      ESP.restart();
+    }
+    return;
+  }
+  if (d["cmd"] == "status") {
+    StaticJsonDocument<768> s;
+    s["ack"] = "status";
+    s["ok"] = true;
+    s["touch"] = hasTouch;
+    s["audio"] = sound::ready;
+    s["muted"] = muted;
+    s["volume"] = sound::volume;
+    s["brightness"] = brightness;
+    s["sleeping"] = sleeping;
+    int mv = 0;
+    for (int i = 0; i < 8; ++i)
+      mv += analogReadMilliVolts(PIN_BAT_ADC);
+    mv /= 4;
+    if (mv >= 3000 && mv <= 4350) {
+      s["battery_mv"] = mv;
+      s["battery_pct_estimate"] =
+          constrain(map(mv, 3300, 4200, 0, 100), 0, 100);
+    }
+    s["waiting"] = waiting;
+    s["last_result_ms"] = lastResultMs;
+    s["uptime"] = millis();
+    s["psram"] = ESP.getPsramSize();
+    s["heap"] = ESP.getFreeHeap();
+    s["ip"] = stationAddress();
+    s["live"] = connected;
+    s["link"] = linkName(active);
+    s["screen"] = int(page);
+    s["trust_screen"] = int(trustPage);
+    s["trusted"] = 0;
+    for (int i = 0; i < trust::capacity; i++)
+      if (trust::keyAt(i))
+        s["trusted"] = s["trusted"].as<int>() + 1;
+    s["width"] = layout.width();
+    s["height"] = layout.height();
+    String out;
+    serializeJson(s, out);
+    reply(link, out);
+    return;
+  }
+#ifdef BUDDY_BENCH
+  if (link == USB && d["cmd"] == "compare_code") {
+    Serial.println(trustPage == Compare && d["code"] == trust::code()
+                       ? "MATCH"
+                       : "NO MATCH");
+    return;
+  }
+  if (link == USB && d["cmd"] == "panel") {
+    draw();
+    int matches = 0;
+    for (int y = 8; y < layout.height(); y += 16)
+      for (int x = 8; x < layout.width(); x += 16)
+        if (lcd.readPixel(x, y) == canvas.readPixel(x, y))
+          matches++;
+    Serial.printf("LCD matches %d/300\n", matches);
+    return;
+  }
+  if (link == USB && d["cmd"] == "tap") {
+    int16_t x = d["x"], y = d["y"];
+    if (d["raw"] == true)
+      layout.map(x, y);
+    tap(x, y, d["ms"] | 100);
+    draw();
+    return;
+  }
+  if (link == USB && d["cmd"] == "frame") {
+    // Freeze one frame and read its runs in numbered blocks. Continuous raw
+    // RGB streams can overrun a slow USB host and tear across animations.
+    static uint8_t *runs = (uint8_t *)ps_malloc(240 * 320 * 3);
+    static unsigned length = 0;
+    if (!runs)
+      return;
+    if (d["capture"] == true) {
+      draw();
+      const auto *pixels = (const uint16_t *)canvas.getPointer();
+      length = 0;
+      for (int i = 0; i < 240 * 320;) {
+        int count = 1;
+        while (count < 255 && i + count < 240 * 320 &&
+               pixels[i] == pixels[i + count])
+          count++;
+        runs[length++] = count;
+        runs[length++] = pixels[i] & 255;
+        runs[length++] = pixels[i] >> 8;
+        i += count;
+      }
+    }
+    unsigned offset = d["offset"] | 0U;
+    if (offset < length) {
+      unsigned size = min(768U, length - offset);
+      uint32_t checksum = 0;
+      for (unsigned i = 0; i < size; i++)
+        checksum = checksum * 31 + runs[offset + i];
+      Serial.printf("FRAME %u %u %u %u\n", offset, length, size, checksum);
+      Serial.write(runs + offset, size);
+      Serial.println();
+    }
+    return;
+  }
+#endif
+  if (d["ack"].is<const char *>()) {
+    if (link != active || (!waiting && !uncertain) ||
+        d["ack"] != pendingCommand || d["seq"] != actionSeq ||
+        !d["ok"].is<bool>())
+      return;
+    lastResultMs = millis() - lastTap;
+    waiting = false;
+    uncertain = false;
+    message(d["ok"] ? "Saved in ORC" : "Check ORC");
+    return;
+  }
+  if (d["v"] != 1 || !d["sessions"].is<JsonObjectConst>() ||
+      !d["needs_you"].is<JsonArrayConst>() ||
+      !d["recent"].is<JsonArrayConst>() || !d["mood"].is<const char *>())
+    return;
+  bool changed = !connected || active != link;
+  bool alert =
+      d["mood"] == "attention" && (changed || (*state)["mood"] != "attention");
+  if (page == Inbox || page == Confirm || page == Activity) {
+    String oldValue, newValue;
+    if (page == Activity) {
+      serializeJson(news()[notice], oldValue);
+      serializeJson(d["recent"][notice], newValue);
+    } else {
+      serializeJson(tasks()[item], oldValue);
+      serializeJson(d["needs_you"][item], newValue);
+    }
+    if (changed || oldValue != newValue) {
+      page = Home;
+      down = false;
+      message("Queue updated");
+    }
+  }
+  std::swap(state, incoming);
+  for (auto &entry : submitted) {
+    if (entry.isEmpty())
+      continue;
+    bool visible = false;
+    for (auto r : tasks()) {
+      if (r["id"] == entry) {
+        visible = true;
+        break;
+      }
+    }
+    if (!visible)
+      entry = "";
+  }
+  active = link;
+  received = millis();
+  connected = true;
+  dirty = true;
+  if (alert && sleeping)
+    setSleeping(false);
+  if (alert && !muted)
+    sound::chime();
+  reply(link, "{\"ack\":\"snapshot\",\"ok\":true}");
+}
+void setup() {
+  actionSeq = esp_random();
+  Serial.setRxBufferSize(4096);
+  Serial.setTxBufferSize(4096);
+  Serial.begin(115200);
+  pinMode(TFT_BL, OUTPUT);
+  digitalWrite(TFT_BL, LOW);
+  lcd.init();
+  displayPrefs.begin("buddy-display", false);
+  if (!psramFound() || !orient(displayPrefs.getBool("wide", false))) {
+    lcd.fillScreen(TFT_BLACK);
+    lcd.drawString("PSRAM unavailable", 15, 120, 2);
+    digitalWrite(TFT_BL, HIGH);
+    while (true) {
+      Serial.println("PSRAM unavailable");
+      delay(3000);
+    }
+  }
+  state = new DynamicJsonDocument(131072);
+  incoming = new DynamicJsonDocument(131072);
+  hasTouch = touch::begin();
+  if (sound::begin())
+    sound::setVolume(displayPrefs.getUChar("volume", 50));
+  beginLinks();
+  draw();
+  ledcSetup(0, 5000, 8);
+  ledcAttachPin(TFT_BL, 0);
+  backlight();
+  Serial.println("ORC Buddy ready");
+}
+void loop() {
+  pollLinks();
+  uint32_t now = millis();
+  if (trustPage == Pair && trust::code().length())
+    trustScreen(Compare);
+  if ((trustPage == Pair || trustPage == Compare) && !pairingOpen()) {
+    trustScreen(Closed);
+    message("Pairing ended");
+  }
+  if ((trustPage == List || trustPage == Forget) && now - trustSince > 90000)
+    trustScreen(Closed);
+  if (connected && now - received > 30000) {
+    connected = false;
+    page = Home;
+    state->clear();
+    dirty = true;
+  }
+  if (waiting && (now - lastTap > 30000 || !connected)) {
+    waiting = false;
+    uncertain = true;
+    message("Verify in ORC");
+  }
+  int16_t x, y;
+  if (hasTouch && touch::read(x, y)) {
+    layout.map(x, y);
+    if (!down) {
+      down = true;
+      pressed = now;
+      startX = x;
+      startY = y;
+    }
+    if (abs(x - startX) > 14 || abs(y - startY) > 14)
+      startY = -100;
+  } else if (down) {
+    down = false;
+    if (sleeping)
+      setSleeping(false);
+    else if (startY >= 0 && now - pressed >= 25)
+      tap(startX, startY, now - pressed);
+  }
+  if (!sleeping &&
+      (dirty ||
+       now - drawn >= (page == Home || down || toast.length() ? 75 : 1000)))
+    draw();
+  delay(5);
+}

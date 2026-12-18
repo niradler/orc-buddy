@@ -1,0 +1,9 @@
+.pio/
+__pycache__/
+.venv/
+
+.ruff_cache/
+*.key
+*.log
+*.bin
+.env*

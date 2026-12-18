@@ -1,0 +1,444 @@
+"""Display or USB pairing and encrypted BLE or Wi-Fi transport for orc buddy --stdio."""
+
+import argparse
+import asyncio
+import base64
+import contextlib
+import getpass
+import hashlib
+import json
+import os
+import re
+import secrets
+import socket
+import sys
+import tempfile
+import time
+from collections import deque
+from pathlib import Path
+
+import serial
+from bleak import BleakClient, BleakScanner
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+SERVICE = "7857e861-08df-4c18-a9c6-77db6b951501"
+CHANNEL = "7857e861-08df-4c18-a9c6-77db6b951502"
+HELLO = "7857e861-08df-4c18-a9c6-77db6b951503"
+KEY = Path.home() / ".orc" / "buddy.key"
+
+
+def pair(port, wifi):
+    key = secrets.token_bytes(32)
+    data = {"cmd": "pair", "key": base64.b64encode(key).decode()}
+    if wifi:
+        data["ssid"] = input("2.4 GHz SSID: ")
+        data["pass"] = getpass.getpass("Wi-Fi password: ")
+    KEY.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with serial.Serial(port, 115200, timeout=0.5, write_timeout=3) as usb:
+        time.sleep(1)
+        usb.write(json.dumps(data).encode() + b"\n")
+        until = time.monotonic() + 8
+        while time.monotonic() < until:
+            try:
+                ack = json.loads(usb.readline())
+            except (ValueError, UnicodeError):
+                continue
+            if ack.get("ack") == "pair" and ack.get("ok") is True:
+                with os.fdopen(
+                    os.open(KEY, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb"
+                ) as f:
+                    f.write(key)
+                print("Paired. Allow a few seconds for Buddy to restart.")
+                return
+    raise RuntimeError("No pairing confirmation. Check the port and firmware.")
+
+
+def save_key(path, key):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        output.write(key)
+    os.replace(output.name, path)
+
+
+class Pairing:
+    def __init__(self, name, challenge):
+        if not re.fullmatch(r"[a-zA-Z0-9_. -]{1,24}", name) or name != name.strip():
+            raise ValueError(
+                "Use 1–24 letters, numbers, spaces, dots, underscores or hyphens"
+            )
+        if len(base64.b64decode(challenge, validate=True)) != 16:
+            raise ValueError("Invalid device challenge")
+        self.private = ec.generate_private_key(ec.SECP256R1())
+        self.public = base64.b64encode(
+            self.private.public_key().public_bytes(
+                serialization.Encoding.X962,
+                serialization.PublicFormat.UncompressedPoint,
+            )
+        )
+        self.transcript = b"|".join(
+            (b"orc-buddy-v1", challenge, name.encode("ascii"), self.public)
+        )
+        commitment = base64.b64encode(hashlib.sha256(self.transcript).digest())
+        self.offer = b"PAIR1 " + commitment + b" " + name.encode("ascii") + b"\n"
+
+    def derive(self, peer):
+        point = base64.b64decode(peer, validate=True)
+        if len(point) != 65 or point[0] != 4:
+            raise ValueError("Invalid device public key")
+        public = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
+        shared = self.private.exchange(ec.ECDH(), public)
+        result = HKDF(
+            algorithm=hashes.SHA256(),
+            length=36,
+            salt=hashlib.sha256(self.transcript + b"|" + peer).digest(),
+            info=b"ORC Buddy BLE pairing v1",
+        ).derive(shared)
+        return result[:32], f"{int.from_bytes(result[32:], 'big') % 1000000:06d}"
+
+
+def show_code(name, code):
+    print(f"\n  {name}    {code[:3]} {code[3:]}\n", flush=True)
+    print(
+        "Check both the computer name and code on Buddy. If they match, hold Allow. Otherwise tap Deny.",
+        flush=True,
+    )
+
+
+async def pair_ble(args, path=KEY, display=show_code):
+    if path.exists() and not args.replace:
+        raise ValueError(
+            "This computer already has a Buddy key. Use --replace to switch."
+        )
+    name = args.name or socket.gethostname().split(".")[0][:24]
+    print(
+        "Hold ORC on Buddy for one second, then tap Add PC. Close other bridges first.",
+        flush=True,
+    )
+    async with connect(args) as (challenge, reader, send):
+        pairing = Pairing(name, challenge)
+
+        async def read(timeout=10):
+            line = await asyncio.wait_for(reader.readline(), timeout)
+            if not line:
+                raise ConnectionError("Buddy disconnected")
+            return line.strip()
+
+        await send(pairing.offer)
+        reply = await read()
+        if reply == b"NAME_USED":
+            raise ValueError(
+                "Name already trusted. Use --name or forget the previous computer on Buddy."
+            )
+        if not reply.startswith(b"KEY "):
+            raise PermissionError("Open Add PC on Buddy and try again.")
+        key, code = pairing.derive(reply[4:])
+        await send(b"OPEN1 " + pairing.public + b"\n")
+        if await read() != b"COMPARE":
+            raise PermissionError("Pairing declined")
+        display(name, code)
+        if await read(65) != b"ACCEPTED":
+            raise PermissionError("Buddy declined pairing")
+        # Verify possession of the new key before replacing a working local key.
+        session = Session(key, challenge)
+        await send(session.pack(b'{"cmd":"status"}'))
+        status = json.loads(session.unpack(await read()))
+        if status.get("ack") != "status" or status.get("ok") is not True:
+            raise ConnectionError("Pairing could not be verified")
+        save_key(path, key)
+        print("Trusted. Run radio.py --ble to connect.")
+
+
+class Session:
+    def __init__(self, key, challenge):
+        if len(base64.b64decode(challenge, validate=True)) != 16:
+            raise ValueError("Invalid device challenge")
+        self.box = AESGCM(key)
+        self.host = secrets.token_hex(12).encode()
+        self.prefix = challenge + b":" + self.host
+        self.sent = self.received = 0
+
+    def pack(self, data):
+        nonce = secrets.token_bytes(12)
+        aad = self.prefix + b":in:" + str(self.sent).encode()
+        packet = self.box.encrypt(nonce, data, aad)
+        self.sent += 1
+        return self.host + b":" + base64.b64encode(nonce + packet) + b"\n"
+
+    def unpack(self, line):
+        packet = base64.b64decode(line.strip(), validate=True)
+        aad = self.prefix + b":out:" + str(self.received).encode()
+        data = self.box.decrypt(packet[:12], packet[12:], aad)
+        self.received += 1
+        return data
+
+
+@contextlib.asynccontextmanager
+async def connect(args):
+    if args.wifi:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(args.wifi, 7718, limit=90000), 10
+        )
+        try:
+
+            async def send(packet):
+                writer.write(packet)
+                await writer.drain()
+
+            yield (await asyncio.wait_for(reader.readline(), 5)).strip(), reader, send
+        finally:
+            writer.close()
+        return
+    device = await BleakScanner.find_device_by_filter(
+        lambda _, a: SERVICE in a.service_uuids, timeout=30
+    )
+    if device is None:
+        raise ConnectionError("No Buddy in range")
+    reader = asyncio.StreamReader(limit=90000)
+    async with BleakClient(
+        device,
+        disconnected_callback=lambda _: reader.feed_eof(),
+        timeout=20,
+        winrt={"use_cached_services": False},
+    ) as client:
+        await client.start_notify(CHANNEL, lambda _, chunk: reader.feed_data(chunk))
+        challenge = bytes(await client.read_gatt_char(HELLO, use_cached=False))
+
+        channel = client.services.get_characteristic(CHANNEL)
+        if channel is None:
+            raise ConnectionError("Buddy channel unavailable")
+        fast = "write-without-response" in channel.properties
+
+        async def send(packet):
+            width = max(20, min(240, client.mtu_size - 3))
+            if fast:
+                width = min(width, channel.max_write_without_response_size)
+            for i in range(0, len(packet), width):
+                # The board authenticates and acknowledges each complete frame.
+                # Limit bursts so a large inbox cannot overrun its receive queue.
+                await client.write_gatt_char(
+                    channel, packet[i : i + width], response=not fast
+                )
+                if fast and (i // width + 1) % 8 == 0:
+                    await asyncio.sleep(0.015)
+
+        yield challenge, reader, send
+
+
+class Outbox:
+    """Keep only the newest unsent snapshot. Never discard action replies."""
+
+    def __init__(self):
+        self.ready = asyncio.Event()
+        self.replies = deque()
+        self.snapshot = None
+
+    def put(self, line):
+        if "sessions" in json.loads(line):
+            self.snapshot = line
+        else:
+            if len(self.replies) >= 64:
+                raise ConnectionError("Backlog of device replies")
+            self.replies.append(line)
+        self.ready.set()
+
+    async def get(self):
+        await self.ready.wait()
+        if self.replies:
+            line = self.replies.popleft()
+        else:
+            line, self.snapshot = self.snapshot, None
+        if not self.replies and self.snapshot is None:
+            self.ready.clear()
+        return line
+
+
+def controls(args):
+    settings = []
+    for field in ("volume", "brightness", "orientation", "mute", "sleep", "chime"):
+        value = getattr(args, field, None)
+        if value is not None:
+            settings.append({"cmd": "control", "field": field, "value": value})
+    return settings
+
+
+async def relay(args):
+    key = KEY.read_bytes()
+    async with connect(args) as (challenge, reader, send):
+        session = Session(key, challenge)
+        await send(session.pack(b'{"cmd":"status"}'))
+        status = json.loads(
+            session.unpack(await asyncio.wait_for(reader.readline(), 8))
+        )
+        if status.get("ack") != "status":
+            raise ConnectionError("Unexpected handshake")
+        print(
+            "Buddy authenticated via", "Wi-Fi" if args.wifi else "BLE", file=sys.stderr
+        )
+        commands = controls(args)
+        if getattr(args, "setup_wifi", False):
+            if not sys.stdin.isatty():
+                raise RuntimeError("Use an interactive terminal for Wi-Fi setup")
+            name = input("2.4 GHz SSID: ")
+            password = getpass.getpass("Wi-Fi password: ")
+            if not (
+                1 <= len(name.encode()) <= 32 and 8 <= len(password.encode()) <= 63
+            ):
+                raise ValueError("Expected a 1–32 byte SSID and 8–63 byte password")
+            commands.append({"cmd": "network", "ssid": name, "pass": password})
+        for command in commands:
+            await send(session.pack(json.dumps(command, ensure_ascii=False).encode()))
+            response = json.loads(
+                session.unpack(await asyncio.wait_for(reader.readline(), 8))
+            )
+            if response.get("ack") != command["cmd"] or response.get("ok") is not True:
+                raise RuntimeError("Buddy rejected " + command.get("field", "network"))
+            if command["cmd"] == "network":
+                print(
+                    "Network saved. Buddy is restarting. Use --ble --check to get its IP."
+                )
+                return
+        if commands:
+            await send(session.pack(b'{"cmd":"status"}'))
+            status = json.loads(
+                session.unpack(await asyncio.wait_for(reader.readline(), 8))
+            )
+            if status.get("ack") != "status":
+                raise ConnectionError("Expected status")
+        if args.check or commands:
+            print(json.dumps(status))
+            return
+        cmd = args.bridge or ["orc"]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            "buddy",
+            "--stdio",
+            *(["--project", args.project] if args.project else []),
+            stdout=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.PIPE,
+            limit=90000,
+            creationflags=0x08000000 if os.name == "nt" else 0,
+        )
+
+        async def upstream():
+            while line := await asyncio.wait_for(reader.readline(), 35):
+                data = session.unpack(line)
+                if json.loads(data).get("ack") == "snapshot":
+                    print("Buddy received live snapshot", file=sys.stderr)
+                proc.stdin.write(data + b"\n")
+                await proc.stdin.drain()
+            raise ConnectionError("Device disconnected")
+
+        outbox = Outbox()
+
+        async def writer():
+            while True:
+                # Allocate the authenticated sequence number only after scheduling.
+                await send(session.pack(await outbox.get()))
+
+        async def downstream():
+            while line := await proc.stdout.readline():
+                if line.startswith(b"{"):
+                    outbox.put(line.strip())
+            raise RuntimeError("Bridge exited")
+
+        tasks = [asyncio.create_task(f()) for f in (upstream, downstream, writer)]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            if proc.returncode is None:
+                proc.stdin.close()
+                try:
+                    await asyncio.wait_for(proc.wait(), 2)
+                except TimeoutError:
+                    proc.terminate()
+                    await proc.wait()
+
+
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--pair", metavar="PORT")
+    mode.add_argument("--ble", action="store_true")
+    mode.add_argument(
+        "--pair-ble",
+        action="store_true",
+        help="Trust this computer using the Buddy display",
+    )
+    parser.add_argument("--name", help="Computer name displayed during pairing")
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="Replace this computer's previous Buddy key",
+    )
+    mode.add_argument("--wifi", metavar="DEVICE_IP")
+    parser.add_argument("--setup-wifi", action="store_true")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--volume", type=int, metavar="0..100", choices=range(101))
+    parser.add_argument(
+        "--brightness", type=int, metavar="1..100", choices=range(1, 101)
+    )
+    parser.add_argument("--orientation", choices=("portrait", "landscape"))
+    parser.add_argument("--mute", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--sleep", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--chime", action="store_true", default=None)
+    parser.add_argument("--project")
+    parser.add_argument(
+        "--bridge",
+        nargs=argparse.REMAINDER,
+        help="Command to launch ORC, before buddy --stdio",
+    )
+    args = parser.parse_args()
+    if args.pair_ble:
+        if (
+            args.setup_wifi
+            or args.check
+            or args.bridge
+            or args.project
+            or controls(args)
+        ):
+            parser.error("Run --pair-ble separately from other commands")
+        try:
+            await pair_ble(args)
+        except (ConnectionError, TimeoutError, ValueError, PermissionError) as exc:
+            parser.error(str(exc) or "Pairing timed out. Open Add PC and try again.")
+        return
+    if args.replace or args.name:
+        parser.error("--replace and --name require --pair-ble")
+    if args.setup_wifi and args.wifi:
+        parser.error("Wi-Fi provisioning requires --pair or --ble")
+    if controls(args) and (args.pair or args.setup_wifi or args.bridge):
+        parser.error("Run controls separately from pairing, setup and bridging")
+    if args.pair:
+        pair(args.pair, args.setup_wifi)
+        return
+    if args.setup_wifi and args.bridge:
+        parser.error("Run setup separately from the bridge")
+    if not KEY.is_file():
+        parser.error("Pair first using --pair-ble or --pair PORT")
+    if args.setup_wifi or controls(args):
+        await relay(args)
+        return
+    while True:
+        try:
+            await relay(args)
+            return
+        except Exception as error:
+            if args.check:
+                raise
+            print(
+                f"Link lost ({type(error).__name__}). Reconnecting in 4 seconds.",
+                file=sys.stderr,
+            )
+            await asyncio.sleep(4)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
