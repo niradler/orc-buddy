@@ -65,16 +65,36 @@ bool submittedAlready(const String &id) {
   return false;
 }
 int16_t startX, startY;
-constexpr uint16_t bg = 0x0863, panel = 0x1106, dim = 0x9517, white = 0xefdf,
+constexpr uint16_t bg = 0x0863, panel = 0x1106, dim = 0xc65b, white = 0xffff,
                    mint = 0x4f79, blue = 0x655f, amber = 0xfe0a, red = 0xfb70,
                    ink = 0x0063;
 JsonArray tasks() { return (*state)["needs_you"].as<JsonArray>(); }
 JsonArray news() { return (*state)["recent"].as<JsonArray>(); }
+// The 16px bitmap face has one-pixel stems. Reserve the second stroke
+// in both text layout and the approval visibility checks.
+constexpr int bodyFont = 3;
+int textWidth(const String &s, int font) {
+  if (font == bodyFont) {
+    canvas.setFreeFont(&FreeSansBold9pt7b);
+    int width = canvas.textWidth(s, 1);
+    canvas.setTextFont(2);
+    return width;
+  }
+  return canvas.textWidth(s, font) + (font == 2 ? 1 : 0);
+}
 void text(String s, int x, int y, uint16_t color = white, int font = 2,
           uint8_t align = MC_DATUM) {
   canvas.setTextDatum(align);
   canvas.setTextColor(color);
+  if (font == bodyFont) {
+    canvas.setFreeFont(&FreeSansBold9pt7b);
+    canvas.drawString(s, x, y, 1);
+    canvas.setTextFont(2);
+    return;
+  }
   canvas.drawString(s, x, y, font);
+  if (font == 2)
+    canvas.drawString(s, x + (align == MR_DATUM ? -1 : 1), y, font);
 }
 void box(int x, int y, int w, int h, uint16_t color, int radius = 10) {
   canvas.fillRoundRect(x, y, w, h, radius, color);
@@ -83,7 +103,7 @@ void button(String label, int x, int y, int w, uint16_t color = panel) {
   box(x, y, w, 41, color);
   canvas.setFreeFont(&FreeSansBold9pt7b);
   text(label, x + w / 2, y + 20, color == panel ? white : ink,
-       canvas.textWidth(label, 1) <= w - 10 ? 1 : 2);
+       textWidth(label, 1) <= w - 10 ? 1 : 2);
   canvas.setTextFont(2);
 }
 void message(String s) {
@@ -105,18 +125,21 @@ bool printable(String s) {
   return true;
 }
 String fit(String s, int width, int font = 2) {
-  if (canvas.textWidth(s, font) <= width)
+  if (textWidth(s, font) <= width)
     return s;
-  while (s.length() && canvas.textWidth(s + "...", font) > width)
+  while (s.length() && textWidth(s + "...", font) > width)
     s.remove(s.length() - 1);
   return s + "...";
 }
-bool wrap(String s, int y, int lines, uint16_t color = white) {
+bool wrap(String s, int y, int lines, uint16_t color = white,
+          int *remaining = nullptr) {
+  if (remaining)
+    *remaining = 0;
   bool valid = printable(s);
   for (int row = 0; row < lines && s.length(); row++) {
     int count = 0, space = 0;
     while (count < int(s.length()) &&
-           canvas.textWidth(s.substring(0, count + 1), 2) <= layout.content()) {
+           textWidth(s.substring(0, count + 1), bodyFont) <= layout.content()) {
       if (s[count] == ' ')
         space = count + 1;
       count++;
@@ -126,12 +149,18 @@ bool wrap(String s, int y, int lines, uint16_t color = white) {
     if (!count)
       return false;
     if (row == lines - 1 && count < int(s.length())) {
-      text(fit(s, layout.content()), 20, y, color, 2, ML_DATUM);
+      if (remaining) {
+        text(s.substring(0, count), 20, y, color, bodyFont, ML_DATUM);
+        *remaining = s.length() - count;
+        return false;
+      }
+      text(fit(s, layout.content(), bodyFont), 20, y, color, bodyFont,
+           ML_DATUM);
       return false;
     }
-    text(s.substring(0, count), 20, y, color, 2, ML_DATUM);
+    text(s.substring(0, count), 20, y, color, bodyFont, ML_DATUM);
     s.remove(0, count);
-    y += 18;
+    y += 19;
   }
   return valid && s.isEmpty();
 }
@@ -229,9 +258,9 @@ void home() {
     return;
   }
   if (layout.wide)
-    box(182, 42, 128, 136, panel);
+    box(174, 42, 140, 136, panel);
   else
-    box(10, 198, 220, 60, panel);
+    box(4, 198, 232, 60, panel);
   auto stats = (*state)["sessions"];
   String values[] = {compact(stats["total"] | 0), compact(stats["working"] | 0),
                      (*state)["tokens_today"].isNull()
@@ -243,16 +272,22 @@ void home() {
       int y = 65 + i * 45;
       if (i)
         canvas.drawFastHLine(192, y - 23, 108, 0x222a);
-      text(labels[i], 192, y, dim, 2, ML_DATUM);
-      text(values[i], 300, y, white,
-           canvas.textWidth(values[i], 4) <= 49 ? 4 : 2, MR_DATUM);
+      int available = 125 - textWidth(values[i], 2);
+      text(labels[i], 181, y, dim,
+           textWidth(labels[i], bodyFont) <= available ? bodyFont : 2,
+           ML_DATUM);
+      text(values[i], 308, y, white,
+           textWidth(values[i], 4) <= 124 - textWidth(labels[i], bodyFont) ? 4
+                                                                           : 2,
+           MR_DATUM);
       continue;
     }
-    int x = 47 + i * 73;
+    const int centers[] = {49, 127, 198};
+    int x = centers[i];
     if (i)
-      canvas.drawFastVLine(x - 37, 211, 34, 0x222a);
-    text(values[i], x, 216, white, canvas.textWidth(values[i], 4) > 70 ? 2 : 4);
-    text(labels[i], x, 241, dim);
+      canvas.drawFastVLine(i == 1 ? 94 : 160, 211, 34, 0x426a);
+    text(values[i], x, 216, white, textWidth(values[i], 4) > 70 ? 2 : 4);
+    text(labels[i], x, 241, dim, bodyFont);
   }
   button("Inbox  " + String(tasks().size()), 10, layout.nav(),
          layout.half() - 13, tasks().size() ? amber : panel);
@@ -260,6 +295,11 @@ void home() {
          layout.nav(), layout.half() - 13);
 }
 bool safe = false;
+int reviewOffset = 0, nextOffset = 0;
+void restartReview() {
+  safe = false;
+  reviewOffset = nextOffset = 0;
+}
 void details() {
   bool feed = page == Activity;
   int total = feed ? news().size() : tasks().size();
@@ -277,12 +317,13 @@ void details() {
   }
   box(10, top, layout.width() - 20, action - top - 8, panel);
   safe = false;
+  nextOffset = 0;
   if (!total)
     text(feed ? "No recent updates" : "You're caught up", half,
          (top + action) / 2, mint);
   else if (feed) {
     auto n = news()[notice];
-    text(n["unread"].as<bool>() ? "UNREAD" : "READ", 20, titleY, mint, 2,
+    text(n["unread"].as<bool>() ? "UNREAD" : "READ", 20, titleY, mint, bodyFont,
          ML_DATUM);
     wrap(n["line"].as<String>(), promptY, layout.wide ? 3 : 4);
     if (n["unread"])
@@ -293,16 +334,23 @@ void details() {
     String title = r["title"] | "";
     String prompt = r["hint"] | "";
     String header = project + " / " + title;
-    text(fit(header, layout.content()), 20, titleY, amber, 2, ML_DATUM);
-    safe = wrap(prompt, promptY, layout.wide ? 3 : 5) &&
-           r["actionable"].as<bool>() && printable(header) &&
-           canvas.textWidth(header, 2) <= layout.content();
-    safe = safe && !submittedAlready(r["id"].as<String>());
+    text(fit(header, layout.content(), bodyFont), 20, titleY, amber, bodyFont,
+         ML_DATUM);
+    bool eligible = r["actionable"].as<bool>() && printable(header) &&
+                    printable(prompt) && !prompt.isEmpty() &&
+                    textWidth(header, bodyFont) <= layout.content() &&
+                    !submittedAlready(r["id"].as<String>());
+    int remaining = 0;
+    safe = wrap(prompt.substring(reviewOffset), promptY, layout.wide ? 3 : 5,
+                white, eligible ? &remaining : nullptr) &&
+           eligible;
+    if (eligible && remaining > 0)
+      nextOffset = prompt.length() - remaining;
     bool approval = r["kind"] == "approval";
     String option = r["choices"][choice] | "";
-    if (!approval && (!printable(option) ||
-                      canvas.textWidth(option, 2) > layout.optionX() - 30 ||
-                      option.isEmpty()))
+    if (!approval &&
+        (!printable(option) || textWidth(option, 2) > layout.optionX() - 30 ||
+         option.isEmpty()))
       safe = false;
     if (page == Confirm && safe) {
       button("Cancel", 10, action, layout.confirmX() - 16);
@@ -322,8 +370,10 @@ void details() {
             3, white, 1);
       return;
     }
-    if (!safe)
-      text("Review in ORC", half, action + 20, amber);
+    if (nextOffset > reviewOffset)
+      button("Read more  >", 10, action, layout.width() - 20, mint);
+    else if (!safe)
+      text("Review in ORC", half, action + 20, amber, bodyFont);
     else if (approval) {
       button("Deny", 10, action, half - 13, red);
       button("Allow", half + 3, action, half - 13, mint);
@@ -366,11 +416,11 @@ void drawTrust() {
       int top = 65 + i * step;
       box(10, top, w - 20, step - 4, panel);
       if (label.length()) {
-        text(fit(label, w - 67), 20, top + step / 2 - 2,
-             connectedComputer() == i ? mint : white, 2, ML_DATUM);
+        text(fit(label, w - 67, bodyFont), 20, top + step / 2 - 2,
+             connectedComputer() == i ? mint : white, bodyFont, ML_DATUM);
         text(">", w - 26, top + step / 2 - 2, dim);
       } else
-        text("Available", 20, top + step / 2 - 2, dim, 2, ML_DATUM);
+        text("Available", 20, top + step / 2 - 2, dim, bodyFont, ML_DATUM);
     }
     button("Back", 10, y, half - 13);
     button(trust::freeSlot() < 0 ? "Full" : "Add PC", half + 3, y, half - 13,
@@ -520,6 +570,8 @@ void sendCommand(String cmd, String id) {
   doc["seq"] = actionSeq;
   doc["cmd"] = cmd;
   doc["id"] = id;
+  if (cmd != "read" && tasks()[item]["version"].is<unsigned>())
+    doc["version"] = tasks()[item]["version"];
   if (cmd == "respond")
     doc["decision"] = decision;
   if (cmd == "answer")
@@ -546,7 +598,7 @@ void rotateDisplay(bool wide) {
     ESP.restart();
   if (page == Confirm)
     page = Inbox;
-  safe = false;
+  restartReview();
   requestCopy = "";
   down = false;
 
@@ -633,6 +685,7 @@ void tap(int x, int y, uint32_t duration) {
   if (page == Home) {
     if (y >= nav && y < nav + 41) {
       page = x < layout.half() ? Inbox : Activity;
+      restartReview();
       item = notice = choice = 0;
     }
     return;
@@ -661,11 +714,15 @@ void tap(int x, int y, uint32_t duration) {
       int &i = feed ? notice : item;
       i = (i + (x >= layout.nextX() ? 1 : count - 1)) % count;
       choice = 0;
+      restartReview();
     }
   } else if (onAction && count) {
     if (feed) {
       if (news()[notice]["unread"])
         sendCommand("read", news()[notice]["id"].as<String>());
+    } else if (nextOffset > reviewOffset) {
+      reviewOffset = nextOffset;
+      nextOffset = 0;
     } else if (safe) {
       auto r = tasks()[item];
       bool approval = r["kind"] == "approval";
@@ -726,6 +783,8 @@ void receiveLine(const String &line, Link link) {
   if (d["cmd"] == "status") {
     StaticJsonDocument<768> s;
     s["ack"] = "status";
+    if (link == USB && d["probe"].is<uint32_t>())
+      s["probe"] = d["probe"].as<uint32_t>();
     s["ok"] = true;
     s["touch"] = hasTouch;
     s["audio"] = sound::ready;
@@ -745,12 +804,18 @@ void receiveLine(const String &line, Link link) {
     s["waiting"] = waiting;
     s["last_result_ms"] = lastResultMs;
     s["uptime"] = millis();
+    s["reset_reason"] = int(esp_reset_reason());
     s["psram"] = ESP.getPsramSize();
     s["heap"] = ESP.getFreeHeap();
     s["ip"] = stationAddress();
     s["live"] = connected;
     s["link"] = linkName(active);
     s["screen"] = int(page);
+#ifdef BUDDY_BENCH
+    s["more"] = page == Inbox && nextOffset > reviewOffset;
+    s["reviewed"] = page == Inbox && safe;
+    s["offset"] = reviewOffset;
+#endif
     s["trust_screen"] = int(trustPage);
     s["trusted"] = 0;
     for (int i = 0; i < trust::capacity; i++)
@@ -852,6 +917,7 @@ void receiveLine(const String &line, Link link) {
     }
     if (changed || oldValue != newValue) {
       page = Home;
+      restartReview();
       down = false;
       message("Queue updated");
     }

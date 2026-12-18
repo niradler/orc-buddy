@@ -1,16 +1,40 @@
+import asyncio
 import base64
 import hashlib
 import hmac
 import secrets
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from radio import Outbox, Pairing, Session, controls
+from radio import Outbox, Pairing, Session, controls, maintain_link
+
+
+class ReconnectTest(unittest.IsolatedAsyncioTestCase):
+    async def test_fallback_closes_each_link_before_switching(self):
+        seen = []
+
+        async def relay(args):
+            seen.append(args.wifi)
+            if len(seen) < 3:
+                raise TimeoutError
+
+        args = SimpleNamespace(wifi=None, check=False, fallback_wifi="192.0.2.1")
+        with patch("radio.relay", relay), patch("radio.asyncio.sleep"):
+            await maintain_link(args)
+        self.assertEqual(seen, [None, "192.0.2.1", None])
+
+    async def test_one_shot_never_retries(self):
+        args = SimpleNamespace(wifi=None, check=True, fallback_wifi=None)
+        with patch("radio.relay", side_effect=ConnectionError) as attempt:
+            with self.assertRaises(ConnectionError):
+                await maintain_link(args)
+            attempt.assert_awaited_once()
 
 
 class RadioTest(unittest.TestCase):
@@ -96,6 +120,37 @@ class RadioTest(unittest.TestCase):
 
 
 class SchedulingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stalled_feed_keeps_only_latest_and_allows_actions(self):
+        box = Outbox()
+        box.put(b'{"sessions":{},"t":1}')
+        await box.get()
+        box.put(b'{"sessions":{},"t":2}')
+        box.put(b'{"sessions":{},"t":3}')
+        reply = b'{"ack":"respond","seq":8}'
+        box.put(reply)
+        self.assertEqual(await box.get(), reply)
+        waiting = asyncio.create_task(box.get())
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())
+        box.acknowledged()
+        self.assertEqual(await asyncio.wait_for(waiting, 1), b'{"sessions":{},"t":3}')
+        box.deadline = asyncio.get_running_loop().time() - 1
+        async with asyncio.timeout(1):
+            with self.assertRaises(TimeoutError):
+                await box.get()
+
+    async def test_ack_before_next_refresh_clears_deadline(self):
+        box = Outbox()
+        box.put(b'{"sessions":{}}')
+        await box.get()
+        waiting = asyncio.create_task(box.get())
+        await asyncio.sleep(0)
+        box.acknowledged()
+        await asyncio.sleep(0)
+        self.assertIsNone(box.deadline)
+        box.put(b'{"sessions":{},"t":4}')
+        self.assertEqual(await asyncio.wait_for(waiting, 1), b'{"sessions":{},"t":4}')
+
     async def test_replies_precede_latest_snapshot_in_order(self):
         box = Outbox()
         box.put(b'{"sessions":{},"t":1}')

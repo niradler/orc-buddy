@@ -304,6 +304,8 @@ void reply(Link link, const String &line) {
       frame += ' ';
     frame += '\n';
     Serial.write((const uint8_t *)frame.c_str(), frame.length());
+    // A reconnect can otherwise leave a reply queued until the next write.
+    Serial.flush();
   } else
     (link == BLE ? ble : wifi).send(line, link);
 }

@@ -1,4 +1,4 @@
-"""Display or USB pairing and encrypted BLE or Wi-Fi transport for orc buddy --stdio."""
+"""Display or USB pairing and encrypted BLE or Wi-Fi transport for the standalone ORC Buddy bridge."""
 
 import argparse
 import asyncio
@@ -6,6 +6,7 @@ import base64
 import contextlib
 import getpass
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -234,10 +235,17 @@ class Outbox:
         self.ready = asyncio.Event()
         self.replies = deque()
         self.snapshot = None
+        self.deadline = None
+
+    def acknowledged(self):
+        self.deadline = None
+        self.ready.set()
 
     def put(self, line):
         if "sessions" in json.loads(line):
             self.snapshot = line
+            if self.deadline is not None:
+                return
         else:
             if len(self.replies) >= 64:
                 raise ConnectionError("Backlog of device replies")
@@ -245,12 +253,18 @@ class Outbox:
         self.ready.set()
 
     async def get(self):
-        await self.ready.wait()
+        # One authenticated snapshot at a time. Action replies may bypass
+        # the wait. Reconnect before Buddy expires a silent feed at 30s.
+        while not self.replies and (self.snapshot is None or self.deadline is not None):
+            self.ready.clear()
+            async with asyncio.timeout_at(self.deadline):
+                await self.ready.wait()
         if self.replies:
             line = self.replies.popleft()
         else:
             line, self.snapshot = self.snapshot, None
-        if not self.replies and self.snapshot is None:
+            self.deadline = asyncio.get_running_loop().time() + 18
+        if not self.replies and (self.snapshot is None or self.deadline is not None):
             self.ready.clear()
         return line
 
@@ -310,10 +324,12 @@ async def relay(args):
         if args.check or commands:
             print(json.dumps(status))
             return
-        cmd = args.bridge or ["orc"]
+        cmd = args.bridge or [
+            "bun",
+            str(Path(__file__).resolve().parent / "bridge" / "cli.ts"),
+        ]
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            "buddy",
             "--stdio",
             *(["--project", args.project] if args.project else []),
             stdout=asyncio.subprocess.PIPE,
@@ -326,6 +342,7 @@ async def relay(args):
             while line := await asyncio.wait_for(reader.readline(), 35):
                 data = session.unpack(line)
                 if json.loads(data).get("ack") == "snapshot":
+                    outbox.acknowledged()
                     print("Buddy received live snapshot", file=sys.stderr)
                 proc.stdin.write(data + b"\n")
                 await proc.stdin.drain()
@@ -336,7 +353,8 @@ async def relay(args):
         async def writer():
             while True:
                 # Allocate the authenticated sequence number only after scheduling.
-                await send(session.pack(await outbox.get()))
+                line = await outbox.get()
+                await asyncio.wait_for(send(session.pack(line)), 18)
 
         async def downstream():
             while line := await proc.stdout.readline():
@@ -350,6 +368,7 @@ async def relay(args):
         finally:
             for task in tasks:
                 task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             if proc.returncode is None:
                 proc.stdin.close()
                 try:
@@ -376,6 +395,12 @@ async def main():
         help="Replace this computer's previous Buddy key",
     )
     mode.add_argument("--wifi", metavar="DEVICE_IP")
+    parser.add_argument(
+        "--fallback-wifi",
+        type=ipaddress.IPv4Address,
+        metavar="DEVICE_IP",
+        help="Alternate BLE and Wi-Fi on live bridge disconnects, starting with BLE",
+    )
     parser.add_argument("--setup-wifi", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--volume", type=int, metavar="0..100", choices=range(101))
@@ -390,9 +415,13 @@ async def main():
     parser.add_argument(
         "--bridge",
         nargs=argparse.REMAINDER,
-        help="Command to launch ORC, before buddy --stdio",
+        help="Command to launch the bridge, before --stdio",
     )
     args = parser.parse_args()
+    if args.fallback_wifi and (
+        not args.ble or args.check or args.setup_wifi or controls(args)
+    ):
+        parser.error("--fallback-wifi requires a live --ble bridge without controls")
     if args.pair_ble:
         if (
             args.setup_wifi
@@ -423,6 +452,10 @@ async def main():
     if args.setup_wifi or controls(args):
         await relay(args)
         return
+    await maintain_link(args)
+
+
+async def maintain_link(args):
     while True:
         try:
             await relay(args)
@@ -430,8 +463,11 @@ async def main():
         except Exception as error:
             if args.check:
                 raise
+            if args.fallback_wifi:
+                args.wifi = None if args.wifi else str(args.fallback_wifi)
+            transport = "Wi-Fi" if args.wifi else "BLE"
             print(
-                f"Link lost ({type(error).__name__}). Reconnecting in 4 seconds.",
+                f"Link lost ({type(error).__name__}). Trying {transport} in 4 seconds.",
                 file=sys.stderr,
             )
             await asyncio.sleep(4)
