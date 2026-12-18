@@ -1,0 +1,3 @@
+interface:
+  display_name: "ORC Buddy Device"
+  short_description: "Check Buddy display, touch, wireless links and firmware"

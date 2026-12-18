@@ -7,3 +7,5 @@ __pycache__/
 *.log
 *.bin
 .env*
+
+node_modules/

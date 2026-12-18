@@ -1,11 +1,17 @@
 # ORC Buddy
 
-This repository contains the touchscreen firmware and wireless adapter. Install [ORC](https://github.com/niradler/orc) with the `orc buddy` command and flash the firmware below before connecting. Until [ORC PR #517](https://github.com/niradler/orc/pull/517) ships, use its source checkout with Bun dependencies installed. Run `bun packages/cli/src/index.ts buddy --help` from that checkout to verify the command.
+Review [ORC](https://github.com/niradler/orc) notifications and answer requests on a Freenove FNK0104B. This repository includes the firmware, bridge, simulator and wireless adapter. The bridge uses the published `@orcai/sdk` and ORC API. It needs no custom ORC build.
 
-Connect a Freenove FNK0104B to your computer by USB. Run `orc buddy --list-ports`, then start the bridge with the port you found.
+## Connect to ORC
+
+Install Bun 1.4 or later. Windows USB also requires Node.js on PATH. From this checkout, run `bun install --frozen-lockfile`. Flash new boards using the instructions below.
+
+Start ORC. Supply its existing `ORC_API_SECRET` through the environment for the default local server at `http://127.0.0.1:7700`. For a different endpoint, set `ORC_API_BASE` to the server origin and provide `ORC_BUDDY_TOKEN` securely. The token takes precedence. Keep credentials out of shell history and Git.
+
+Connect Buddy by USB and run `bun run buddy --list-ports`. Replace `COM3` with the verified port and keep the bridge running.
 
 ```sh
-orc buddy --device COM3
+bun run buddy --device COM3
 ```
 
 The display shows live session counts, active work, daily token usage and alerts. Tap **Inbox** to review an item. Tap **Feed** to review notifications and mark one read. The badge shows the total unread count. Buddy puts unread items first within the latest 50 notifications. Buddy starts muted. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
@@ -25,11 +31,13 @@ pio run
 pio run --target upload --upload-port COM3
 ```
 
-Close other serial monitors before starting the bridge. For USB, use the npm or Bun installation with the native serial binding. On Windows, install Node.js on your PATH as well. Bun uses a Node.js helper for serial I/O. The standalone binary can run the simulator or a standard input/output adapter.
+Close the serial monitor before starting the bridge. Run `bun run buddy --simulate` to preview live data in a terminal. **Simulator actions affect real requests.**
 
 ## Try a safe demo
 
-From the ORC repository root with Bun dependencies installed, run `bun scripts/buddy-demo.ts COM3` instead of the live bridge. The demo creates a test approval and a colour choice in a temporary, in-memory ORC database. Neither choice runs a command. The terminal shows the recorded responses. Run it again to start over. For Bluetooth, use `python ../orc-buddy/radio.py --ble --bridge bun scripts/buddy-demo.ts` after pairing, with the two repositories side by side. The adapter restarts the demo when it ends. Stop it with Ctrl+C.
+Stop the live bridge. Run `bun run demo COM3`, open **Inbox**, choose **Allow** or **Deny** and hold to confirm. Answer the colour question and watch the terminal record both choices. This demo keeps sample data in memory and never contacts ORC or runs commands. Stop with Ctrl+C and restart to replay.
+
+For Bluetooth, pair first and run `python radio.py --ble --bridge bun bridge/demo.ts`. Use `bun run demo --check` to test without hardware.
 
 ## Answer a request
 
@@ -44,8 +52,6 @@ Long or unsupported text, complex actions, free text, multiple selections and na
 Stop any running bridge first. From the `orc-buddy` checkout, use Python 3.11 or newer in a virtual environment and run `python -m pip install -r requirements.txt`.
 
 ### Trust a computer over Bluetooth
-
-![Trusted computers in portrait](docs/portrait-trusted.png) ![Add a PC in landscape](docs/wide-pair.png)
 
 1. Hold **ORC** for a second and release. Tap **Add PC** in **Trusted computers**. You have 90 seconds to start pairing.
 2. On the new computer, run `python radio.py --pair-ble --name "Studio laptop"`. Give each computer a distinct name.
@@ -66,10 +72,10 @@ For a paired Buddy, stop the bridge and run `python radio.py --ble --setup-wifi`
 
 ### Run the bridge
 
-Use one bridge at a time. The wireless adapter authenticates the device, then launches `orc buddy --stdio`. Pass `--project <id>` to the adapter to limit visibility. For a source checkout use `python radio.py --ble --bridge bun ../orc/packages/cli/src/index.ts`. Stop with Ctrl+C. If USB disconnects, start the bridge again once the port returns.
+Use one bridge at a time. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
 
 To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--brightness 75` (1–100), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Battery percentage is a voltage-based estimate and may read high on USB power.
 
 ## Verify a build
 
-Run `python -m unittest test_radio` and `pio run`. The production build excludes USB test commands. Keep backups, pairing keys, logs and network settings out of Git.
+Follow the [development and verification checklist](AGENTS.md).

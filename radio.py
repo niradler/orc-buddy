@@ -1,4 +1,4 @@
-"""Display or USB pairing and encrypted BLE or Wi-Fi transport for orc buddy --stdio."""
+"""Display or USB pairing and encrypted BLE or Wi-Fi transport for the standalone ORC Buddy bridge."""
 
 import argparse
 import asyncio
@@ -310,10 +310,12 @@ async def relay(args):
         if args.check or commands:
             print(json.dumps(status))
             return
-        cmd = args.bridge or ["orc"]
+        cmd = args.bridge or [
+            "bun",
+            str(Path(__file__).resolve().parent / "bridge" / "cli.ts"),
+        ]
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            "buddy",
             "--stdio",
             *(["--project", args.project] if args.project else []),
             stdout=asyncio.subprocess.PIPE,
@@ -390,7 +392,7 @@ async def main():
     parser.add_argument(
         "--bridge",
         nargs=argparse.REMAINDER,
-        help="Command to launch ORC, before buddy --stdio",
+        help="Command to launch the bridge, before --stdio",
     )
     args = parser.parse_args()
     if args.pair_ble:
