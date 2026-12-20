@@ -80,6 +80,22 @@ For automatic recovery on a trusted network, run `python radio.py --ble --fallba
 
 Use one bridge at a time. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
 
+### Start automatically on Windows
+
+Pair Buddy first and stop any foreground bridge. Install the radio dependencies in a virtual environment named `.venv` in this checkout, or pass `--python <path-to-python.exe>` to the installer. Use a stable checkout and Bun installation. Make sure the usual ORC credentials are available to your Windows user at sign-in. A variable set only in the current terminal will not reach Task Scheduler.
+
+```powershell
+bun run buddy install --wifi <device-ip>
+bun run buddy status
+bun run buddy uninstall
+```
+
+Install starts one windowless bridge immediately and at each Windows sign-in. With `--wifi`, it starts on Wi-Fi and tries Bluetooth if the link drops. Omit the flag for Bluetooth only. Include `--project <id>` to restrict the feed. Reinstall with the desired options after moving the checkout, changing interpreters or changing the board address. The task uses your interactive account without storing a password. The task definition contains local paths and optional device IP and project ID. Keep this checkout trusted.
+
+Windows checks every minute and starts the worker if it has stopped. Duplicate starts are ignored. The bridge retries connection errors itself. Status reports the last authenticated feed acknowledgment and stops reporting online after 30 seconds without one. The latest timestamp, transport, process ID, event and latency are kept in `~/.orc/buddy-status.json`. Uninstall stops the task and preserves pairing. The bridge needs the PC awake, the user signed in and ORC available.
+
+### Change device settings
+
 To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--brightness 75` (1–100), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Battery percentage is a voltage-based estimate and may read high on USB power.
 
 ## Verify a build
