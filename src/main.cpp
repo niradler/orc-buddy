@@ -1,5 +1,6 @@
 #include "board.h"
 #include "link.h"
+#include "ota.h"
 #include "sound.h"
 #include "touch.h"
 #include "trust.h"
@@ -7,6 +8,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <TFT_eSPI.h>
+#include <esp_ota_ops.h>
 
 namespace {
 TFT_eSPI lcd;
@@ -17,7 +19,7 @@ public:
   using TFT_eSprite::TFT_eSprite;
   void reshape(bool wide) {
     _iwidth = _dwidth = _bitwidth = wide ? SCREEN_H : SCREEN_W;
-    _iheight = _dheight = wide ? SCREEN_W : SCREEN_H;
+    _iheight = _dheight = (wide ? SCREEN_W : SCREEN_H) / board::displayStrips;
     setViewport(0, 0, _dwidth, _dheight);
     setPivot(_dwidth / 2, _dheight / 2);
     setScrollRect(0, 0, _dwidth, _dheight);
@@ -28,6 +30,10 @@ DynamicJsonDocument *state, *incoming;
 Link active = USB;
 enum Screen { Home, Inbox, Activity, Confirm };
 Screen page = Home;
+bool menuOpen = false;
+int brightness = board::defaultBrightness;
+bool sleeping = false;
+bool inverted = board::defaultInverted;
 enum TrustPage { Closed, List, Pair, Compare, Forget };
 TrustPage trustPage = Closed;
 int selectedPC = -1;
@@ -53,6 +59,30 @@ struct Layout {
     }
   }
 } layout{false};
+
+struct MenuButton {
+  int x, y, width;
+  bool contains(int px, int py) const {
+    return px >= x && px < x + width && py >= y && py < y + 41;
+  }
+};
+
+// Drawing and touch dispatch use the same rectangles after every rotation.
+struct SettingsLayout {
+  MenuButton back, rotate, invert, dimmer, brighter, sleep, pairing;
+};
+SettingsLayout settingsLayout() {
+  const int w = layout.width(), bottom = layout.nav();
+  const int step = layout.wide ? 45 : 66;
+  const int split = layout.half() - 13;
+  return {{10, 6, 72},
+          {10, bottom - 3 * step, w - 20},
+          {10, bottom - 2 * step, w - 20},
+          {10, bottom - step, 48},
+          {w - 58, bottom - step, 48},
+          {10, bottom, split},
+          {layout.half() + 3, bottom, split}};
+}
 // The small sprite stores palette indices. Full-color targets draw RGB565
 // directly.
 constexpr uint16_t palette[] = {0x0863, 0x1106, 0xc65b, 0xffff, 0x4f79, 0x655f,
@@ -84,7 +114,7 @@ void orient(bool wide) {
 
 bool beginDisplay() {
   canvas.setColorDepth(board::colorDepth);
-  if (!canvas.createSprite(SCREEN_W, SCREEN_H))
+  if (!canvas.createSprite(SCREEN_W, SCREEN_H / board::displayStrips))
     return false;
   if (board::colorDepth == 4)
     canvas.createPalette(palette);
@@ -92,7 +122,7 @@ bool beginDisplay() {
   return true;
 }
 int item = 0, choice = 0, notice = 0;
-uint32_t received, drawn, pressed, toastAt, lastTap;
+uint32_t frameTime, received, drawn, pressed, toastAt, lastTap;
 bool connected = false, muted = true, down = false, waiting = false,
      dirty = true, hasTouch = false;
 String toast, decision, selected, requestCopy, pendingCommand, pendingId;
@@ -227,10 +257,10 @@ void face(String mood, uint16_t accent) {
                            canvas.alphaBlend(62, palette[accent], palette[bg]));
   const int cx = layout.wide ? 90 : 120;
   const int orbit = layout.wide ? 79 : 97;
-  float t = millis() / 560.f;
+  float t = frameTime / 560.f;
   int y = 96 + int(4 * sin(t));
   int look = mood == "busy" ? int(6 * sin(2 * t)) : 0;
-  bool blink = (millis() % 3600) < 145;
+  bool blink = (frameTime % 3600) < 145;
   for (int r = 61; r > 28; r -= 2)
     canvas.fillEllipse(cx, 96, orbit - 55 + r, r,
                        shadeOf(accent, (61 - r) * 2));
@@ -299,13 +329,18 @@ void home() {
       box(182, 48, 128, 117, panel);
       text("Start the", 246, 72, dim);
       text("ORC bridge", 246, 94, mint);
-      text(board::wireless ? "USB / BLE / WiFi" : "USB", 246, 132, white);
+      text(board::concurrentRadios ? "USB / BLE / WiFi"
+           : bluetoothActive()     ? "USB / BLE"
+                                   : "USB / WiFi",
+           246, 132, white);
       String ip = stationAddress();
       text(ip.length() ? ip : "Waiting for live data", 160, 210, dim);
       return;
     }
     text("Start the ORC bridge", 120, 213);
-    text(board::wireless ? "USB   /   Bluetooth   /   WiFi" : "Connect via USB",
+    text(board::concurrentRadios ? "USB   /   Bluetooth   /   WiFi"
+         : bluetoothActive()     ? "USB   /   Bluetooth"
+                                 : "USB   /   WiFi",
          120, 236, dim);
     String ip = stationAddress();
     text(ip.length() ? ip : "Waiting for live data", 120, 280, dim);
@@ -419,7 +454,7 @@ void details() {
       if (down && startX >= layout.confirmX() && startY >= action &&
           startY < action + 41)
         box(layout.confirmX(), action + 43,
-            int(min(850UL, millis() - pressed) *
+            int(min(850U, frameTime - pressed) *
                 (layout.width() - layout.confirmX() - 10) / 850),
             3, white, 1);
       return;
@@ -443,6 +478,7 @@ void details() {
   }
 }
 void trustScreen(TrustPage next) {
+  menuOpen = false;
   trustPage = next;
   trustSince = millis();
   dirty = true;
@@ -450,7 +486,7 @@ void trustScreen(TrustPage next) {
   toast = "";
   page = Home;
   requestCopy = "";
-  safe = false;
+  restartReview();
 }
 void clearFeed() {
   connected = false;
@@ -458,11 +494,15 @@ void clearFeed() {
   page = Home;
   dirty = true;
 }
-#ifdef BUDDY_WIRELESS
 void drawTrust() {
   int half = layout.half(), w = layout.width(), y = layout.nav();
-  text(trustPage == List ? "ORC  /  BLUETOOTH" : "ORC", 12, 17, mint, 2,
+  text(trustPage == List ? "ORC  /  PAIRING" : "ORC", 12, 17, mint, 2,
        ML_DATUM);
+  if (trustPage == List && !board::concurrentRadios && bluetoothActive() &&
+      networkSaved()) {
+    box(w - 104, 2, 94, 29, blue, 6);
+    text("Use Wi-Fi", w - 57, 17, white);
+  }
   if (trustPage == List) {
     text("Trusted computers", half, 46, white, 4);
     int step = layout.wide ? 30 : 44;
@@ -478,8 +518,11 @@ void drawTrust() {
         text("Available", 20, top + step / 2 - 2, dim, bodyFont, ML_DATUM);
     }
     button("Back", 10, y, half - 13);
-    button(trust::freeSlot() < 0 ? "Full" : "Add PC", half + 3, y, half - 13,
-           trust::freeSlot() < 0 ? panel : mint);
+    button(!bluetoothActive()      ? "Use BLE"
+           : trust::freeSlot() < 0 ? "Full"
+                                   : "Add PC",
+           half + 3, y, half - 13,
+           bluetoothActive() && trust::freeSlot() < 0 ? panel : mint);
     return;
   }
   int mid = y / 2 + 8;
@@ -511,13 +554,22 @@ void drawTrust() {
          compare ? mint : red);
   if (down && startX >= half + 3 && startY >= y)
     box(half + 3, y + 43,
-        int(min(900UL, millis() - pressed) * (half - 13) / 900), 3, white, 1);
+        int(min(900U, frameTime - pressed) * (half - 13) / 900), 3, white, 1);
 }
 void trustTap(int x, int y, uint32_t duration) {
   int half = layout.half(), nav = layout.nav();
+  if (trustPage == List && !board::concurrentRadios && bluetoothActive() &&
+      networkSaved() && x >= layout.width() - 104 && x < layout.width() - 10 &&
+      y >= 2 && y < 31) {
+    if (!switchRadio())
+      message("Switch failed");
+    return;
+  }
   if (trustPage == List && y >= 65 && y < nav) {
-    int i = (y - 65) / (layout.wide ? 30 : 44);
-    if (trust::keyAt(i)) {
+    int step = layout.wide ? 30 : 44;
+    int i = (y - 65) / step;
+    if (x >= 10 && x < layout.width() - 10 && (y - 65) % step < step - 4 &&
+        trust::keyAt(i)) {
       selectedPC = i;
       trustScreen(Forget);
     }
@@ -526,9 +578,12 @@ void trustTap(int x, int y, uint32_t duration) {
   if (y < nav || y >= nav + 41 || x < 10 || x >= layout.width() - 10)
     return;
   if (trustPage == List) {
-    if (x < half)
+    if (x < half - 3) {
       trustScreen(Closed);
-    else if (trust::freeSlot() >= 0) {
+      menuOpen = true;
+    } else if (x >= half + 3 && !bluetoothActive()) {
+      switchRadio();
+    } else if (x >= half + 3 && trust::freeSlot() >= 0) {
       openPairing();
       clearFeed();
       trustScreen(Pair);
@@ -557,22 +612,34 @@ void trustTap(int x, int y, uint32_t duration) {
     message(ok ? "Access revoked" : "Could not revoke");
   }
 }
-#endif
-void draw() {
-  canvas.fillSprite(bg);
-#ifdef BUDDY_WIRELESS
-  if (trustPage != Closed) {
-    drawTrust();
-    canvas.pushSprite(0, 0);
-    drawn = millis();
-    dirty = false;
-    return;
-  }
-#endif
+void drawSettings() {
+  const auto m = settingsLayout();
+  const int w = layout.width(), mid = layout.half();
+  auto action = [](const MenuButton &b, const char *label) {
+    button(label, b.x, b.y, b.width);
+  };
+  auto setting = [](const MenuButton &b, const char *label, const char *value) {
+    box(b.x, b.y, b.width, 41, panel);
+    text(label, b.x + 12, b.y + 20, white, bodyFont, ML_DATUM);
+    text(value, b.x + b.width - 12, b.y + 20, mint, bodyFont, MR_DATUM);
+  };
+  action(m.back, "Back");
+  text("Settings", w - 12, 26, white, 4, MR_DATUM);
+  setting(m.rotate, "Rotate", layout.wide ? "Landscape" : "Portrait");
+  setting(m.invert, "Invert colors", inverted ? "On" : "Off");
+  action(m.dimmer, "-");
+  action(m.brighter, "+");
+  text("Brightness", mid, m.dimmer.y + 10, dim);
+  text(String(brightness) + "%", mid, m.dimmer.y + 30, mint, bodyFont);
+  action(m.sleep, "Sleep");
+  action(m.pairing, "Pairing");
+}
+
+void drawDashboard() {
   box(5, 3, 56, 28, panel, 7);
   text("ORC", 10, 17, white, 2, ML_DATUM);
-  canvas.drawRoundRect(39, 10, 10, 15, 2, mint);
-  canvas.drawRoundRect(42, 15, 15, 10, 2, mint);
+  for (int y : {11, 16, 21})
+    canvas.fillRect(41, y, 14, 2, mint);
   bool compactBar = layout.wide && page != Home;
   if (!compactBar) {
     canvas.fillCircle(70, 17, 3, connected ? mint : dim);
@@ -593,19 +660,66 @@ void draw() {
   if (waiting) {
     int y = layout.height() / 2;
     box(layout.half() - 109, y - 35, 218, 70, panel);
-    text(millis() - lastTap < 2500 ? "Sending..." : "Waiting for ORC",
+    text(frameTime - lastTap < 2500 ? "Sending..." : "Waiting for ORC",
          layout.half(), y - 12, mint, 4);
     text("No need to tap again", layout.half(), y + 14, white);
-    box(layout.half() - 88 + int((millis() - lastTap) / 10 % 135), y + 27, 42,
+    box(layout.half() - 88 + int((frameTime - lastTap) / 10 % 135), y + 27, 42,
         3, mint, 1);
   } else if (toast.length()) {
-    if (millis() - toastAt < 2000) {
+    if (frameTime - toastAt < 2000) {
       box(layout.half() - 104, layout.height() / 2 - 25, 208, 50, blue);
       text(toast, layout.half(), layout.height() / 2, ink);
     } else
       toast = "";
   }
-  canvas.pushSprite(0, 0);
+}
+// Render the same frame at each vertical offset. CYD reuses one quarter of
+// the framebuffer so both 64 KiB input buffers can coexist with Bluetooth.
+#ifdef BUDDY_BENCH
+int panelMatches;
+bool checkPanel;
+#endif
+void drawUpdate() {
+  const int half = layout.half(), nav = layout.nav();
+  text("Firmware update", half, 28, white, 4);
+  text(board::name, half, 61, mint, bodyFont);
+  if (ota::writing()) {
+    text(String(ota::percent()) + "%", half, nav / 2 + 20, mint, 4);
+    text("Keep power connected", half, nav, white);
+    return;
+  }
+  text("Match on computer", half, nav / 2 + 2, dim);
+  text(ota::fingerprint(), half, nav / 2 + 36, white, 4);
+  button("Cancel", 10, nav, half - 13);
+  button("Hold: install", half + 3, nav, half - 13, mint);
+}
+
+void draw() {
+  frameTime = millis();
+  const int rows = layout.height() / board::displayStrips;
+  for (int top = 0; top < layout.height(); top += rows) {
+    canvas.setViewport(0, 0, layout.width(), rows);
+    canvas.fillSprite(bg);
+    canvas.setViewport(0, -top, layout.width(), layout.height());
+    if (ota::active())
+      drawUpdate();
+    else if (menuOpen)
+      drawSettings();
+    else if (trustPage != Closed)
+      drawTrust();
+    else
+      drawDashboard();
+    canvas.pushSprite(0, top);
+#ifdef BUDDY_BENCH
+    if (checkPanel) {
+      for (int y = 8; y < layout.height(); y += 16)
+        if (y >= top && y < top + rows)
+          for (int x = 8; x < layout.width(); x += 16)
+            if (lcd.readPixel(x, y) == canvas.readPixel(x, y))
+              ++panelMatches;
+    }
+#endif
+  }
   drawn = millis();
   dirty = false;
 }
@@ -646,10 +760,6 @@ void sendCommand(String cmd, String id) {
   draw();
   reply(active, out);
 }
-int brightness = board::defaultBrightness;
-bool sleeping = false;
-bool inverted = board::defaultInverted;
-
 bool setInverted(bool value) {
   if (inverted == value)
     return true;
@@ -676,6 +786,7 @@ void rotateDisplay(bool wide) {
 void setSleeping(bool value) {
   sleeping = value;
   if (value) {
+    menuOpen = false;
     page = Home;
     requestCopy = "";
     safe = false;
@@ -683,6 +794,27 @@ void setSleeping(bool value) {
   }
   dirty = true;
   backlight();
+}
+void settingsTap(int x, int y) {
+  const auto m = settingsLayout();
+  if (m.back.contains(x, y)) {
+    menuOpen = false;
+  } else if (m.rotate.contains(x, y)) {
+    rotateDisplay(!layout.wide);
+  } else if (m.invert.contains(x, y)) {
+    if (!setInverted(!inverted)) {
+      menuOpen = false;
+      message("Save failed");
+    }
+  } else if (m.dimmer.contains(x, y) || m.brighter.contains(x, y)) {
+    brightness =
+        constrain(brightness + (m.dimmer.contains(x, y) ? -10 : 10), 1, 100);
+    backlight();
+  } else if (m.sleep.contains(x, y)) {
+    setSleeping(true);
+  } else if (m.pairing.contains(x, y)) {
+    trustScreen(List);
+  }
 }
 bool control(JsonObjectConst d) {
   const char *field = d["field"] | "";
@@ -725,21 +857,34 @@ bool control(JsonObjectConst d) {
 }
 void tap(int x, int y, uint32_t duration) {
   dirty = true;
-#ifdef BUDDY_WIRELESS
+  if (ota::active()) {
+    int half = layout.half(), nav = layout.nav();
+    if (!ota::writing() && y >= nav && y < nav + 41 && x >= 10 &&
+        x < layout.width() - 10) {
+      if (x < half - 3)
+        ota::decide(false);
+      else if (x >= half + 3 && duration >= 1000 &&
+               millis() - trustSince >= 1200)
+        ota::decide(true);
+    }
+    return;
+  }
+  if (menuOpen) {
+    settingsTap(x, y);
+    return;
+  }
   if (trustPage != Closed) {
     trustTap(x, y, duration);
     return;
   }
-#endif
   if (y < 34 && x < 64) {
-    if (duration >= 1000 && !waiting) {
-      if (board::wireless)
-        trustScreen(List);
-      else if (page == Home)
-        message(setInverted(!inverted) ? "Colors changed" : "Save failed");
+    if (waiting)
       return;
-    }
-    rotateDisplay(!layout.wide);
+    if (page == Confirm)
+      page = Inbox;
+    restartReview();
+    requestCopy = "";
+    menuOpen = true;
     return;
   }
   const int action = layout.actions(), nav = layout.nav();
@@ -827,8 +972,23 @@ void linkEnded(Link link) {
 }
 static void handleMessage(Link link) {
   auto d = incoming->as<JsonObjectConst>();
+  if (d["cmd"] == "update") {
+    if (page == Home && !connected && !sleeping && !menuOpen && !waiting &&
+        !down && trustPage == Closed && ota::offer(d, link)) {
+      trustSince = millis();
+      dirty = true;
+    } else {
+      reply(link, R"({"ack":"update","ok":false})");
+    }
+    return;
+  }
+  if (ota::active() && d["cmd"] != "status"
+#ifdef BUDDY_BENCH
+      && d["cmd"] != "tap" && d["cmd"] != "panel"
+#endif
+  )
+    return;
   if (link == USB && d["cmd"] == "pair") {
-#ifdef BUDDY_WIRELESS
     if (pairDevice(d)) {
       Serial.println("{\"ack\":\"pair\",\"ok\":true}");
       Serial.flush();
@@ -836,7 +996,6 @@ static void handleMessage(Link link) {
       ESP.restart();
       return;
     }
-#endif
     Serial.println("{\"ack\":\"pair\",\"ok\":false}");
     return;
   }
@@ -847,11 +1006,7 @@ static void handleMessage(Link link) {
     return;
   }
   if (d["cmd"] == "network") {
-#ifdef BUDDY_WIRELESS
     bool ok = link == BLE && d.size() == 3 && configureNetwork(d);
-#else
-    bool ok = false;
-#endif
     reply(link, ok ? R"({"ack":"network","ok":true})"
                    : R"({"ack":"network","ok":false})");
     incoming->clear();
@@ -862,14 +1017,24 @@ static void handleMessage(Link link) {
     return;
   }
   if (d["cmd"] == "status") {
-    StaticJsonDocument<768> s;
+    StaticJsonDocument<1024> s;
     s["ack"] = "status";
     if (link == USB && d["probe"].is<uint32_t>())
       s["probe"] = d["probe"].as<uint32_t>();
     s["ok"] = true;
     s["board"] = board::name;
+    s["ota_size"] = ota::capacity();
+    s["app_slot"] = esp_ota_get_running_partition()->label;
+    s["updating"] = ota::active();
     s["inverted"] = inverted;
-    s["wireless"] = board::wireless;
+    s["wireless"] = true;
+    s["wifi"] = true;
+    s["ble_active"] = bluetoothActive();
+    s["wifi_saved"] = networkSaved();
+    s["concurrent_radios"] = board::concurrentRadios;
+#ifndef BOARD_HAS_PSRAM
+    s["ble_chunk"] = bleChunk;
+#endif
     s["touch"] = hasTouch;
     s["audio"] = sound::ready;
     s["muted"] = muted;
@@ -893,10 +1058,15 @@ static void handleMessage(Link link) {
     s["reset_reason"] = int(esp_reset_reason());
     s["psram"] = ESP.getPsramSize();
     s["heap"] = ESP.getFreeHeap();
+#ifdef BUDDY_BENCH
+    s["free8"] = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    s["largest8"] = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+#endif
     s["ip"] = stationAddress();
     s["live"] = connected;
     s["link"] = linkName(active);
     s["screen"] = int(page);
+    s["menu_open"] = menuOpen;
 #ifdef BUDDY_BENCH
     s["more"] = page == Inbox && nextOffset > reviewOffset;
     s["reviewed"] = page == Inbox && safe;
@@ -904,11 +1074,9 @@ static void handleMessage(Link link) {
 #endif
     s["trust_screen"] = int(trustPage);
     s["trusted"] = 0;
-#ifdef BUDDY_WIRELESS
     for (int i = 0; i < trust::capacity; i++)
       if (trust::keyAt(i))
         s["trusted"] = s["trusted"].as<int>() + 1;
-#endif
     s["width"] = layout.width();
     s["height"] = layout.height();
     String out;
@@ -917,22 +1085,18 @@ static void handleMessage(Link link) {
     return;
   }
 #ifdef BUDDY_BENCH
-#ifdef BUDDY_WIRELESS
   if (link == USB && d["cmd"] == "compare_code") {
     Serial.println(trustPage == Compare && d["code"] == trust::code()
                        ? "MATCH"
                        : "NO MATCH");
     return;
   }
-#endif
   if (link == USB && d["cmd"] == "panel") {
+    panelMatches = 0;
+    checkPanel = true;
     draw();
-    int matches = 0;
-    for (int y = 8; y < layout.height(); y += 16)
-      for (int x = 8; x < layout.width(); x += 16)
-        if (lcd.readPixel(x, y) == canvas.readPixel(x, y))
-          matches++;
-    Serial.printf("LCD matches %d/300\n", matches);
+    checkPanel = false;
+    Serial.printf("LCD matches %d/300\n", panelMatches);
     return;
   }
   if (link == USB && d["cmd"] == "tap") {
@@ -991,30 +1155,63 @@ static void handleMessage(Link link) {
     message(d["ok"] ? "Saved in ORC" : "Check ORC");
     return;
   }
-  if (d["v"] != 1 || !d["sessions"].is<JsonObjectConst>() ||
-      !d["needs_you"].is<JsonArrayConst>() ||
-      !d["recent"].is<JsonArrayConst>() || !d["mood"].is<const char *>())
-    return;
+}
+
+// Compare only the item under review. A compact board can now reuse the
+// snapshot document once a complete replacement has arrived in the other
+// buffer.
+static String reviewedItem(JsonObjectConst snapshot) {
+  String value;
+  if (page != Activity && page != Inbox && page != Confirm)
+    return value;
+  auto row = page == Activity ? snapshot["recent"][notice]
+                              : snapshot["needs_you"][item];
+  size_t length = measureJson(row);
+  if (!value.reserve(length) || serializeJson(row, value) != length)
+    return "";
+
+  return value;
+}
+
+template <typename Input> static bool receiveMessage(Input line, Link link) {
+  const auto depth = DeserializationOption::NestingLimit(8);
+  StaticJsonDocument<64> filter, header;
+  filter["v"] = true;
+  // Inspect read-only input first. Zero-copy parsing changes its string bytes.
+  if (deserializeJson(header, static_cast<const char *>(line),
+                      DeserializationOption::Filter(filter), depth))
+    return false;
+  if (header["v"] != 1) {
+    if (!deserializeJson(*incoming, line, depth))
+      handleMessage(link);
+    return false;
+  }
+  if (ota::active())
+    return false;
   bool changed = !connected || active != link;
-  bool alert =
-      d["mood"] == "attention" && (changed || (*state)["mood"] != "attention");
+  bool wasAlert = connected && (*state)["mood"] == "attention";
+  String oldValue = reviewedItem(state->as<JsonObjectConst>());
+  // Fail closed if a complete but malformed snapshot replaces the old view.
+  auto error = deserializeJson(*state, line, depth);
+  auto d = state->as<JsonObjectConst>();
+  if (error || d["v"] != 1 || !d["sessions"].is<JsonObjectConst>() ||
+      !d["needs_you"].is<JsonArrayConst>() ||
+      !d["recent"].is<JsonArrayConst>() || !d["mood"].is<const char *>() ||
+      d.containsKey("cmd") || d.containsKey("ack")) {
+    clearFeed();
+    restartReview();
+    down = false;
+    return false;
+  }
+  bool alert = d["mood"] == "attention" && (changed || !wasAlert);
   if (page == Inbox || page == Confirm || page == Activity) {
-    String oldValue, newValue;
-    if (page == Activity) {
-      serializeJson(news()[notice], oldValue);
-      serializeJson(d["recent"][notice], newValue);
-    } else {
-      serializeJson(tasks()[item], oldValue);
-      serializeJson(d["needs_you"][item], newValue);
-    }
-    if (changed || oldValue != newValue) {
+    if (changed || oldValue.isEmpty() || oldValue != reviewedItem(d)) {
       page = Home;
       restartReview();
       down = false;
       message("Queue updated");
     }
   }
-  std::swap(state, incoming);
   for (auto &entry : submitted) {
     if (entry.isEmpty())
       continue;
@@ -1037,23 +1234,20 @@ static void handleMessage(Link link) {
   if (alert && !muted)
     sound::chime();
   reply(link, "{\"ack\":\"snapshot\",\"ok\":true}");
+  return true;
 }
 void receiveLine(const String &line, Link link) {
-  if (!deserializeJson(*incoming, line, DeserializationOption::NestingLimit(8)))
-    handleMessage(link);
+  receiveMessage(line.c_str(), link);
 }
 
-bool receiveUsbLine(char *line) {
-  auto *prior = state;
-  if (!deserializeJson(*incoming, line, DeserializationOption::NestingLimit(8)))
-    handleMessage(USB);
-  return prior != state;
+bool receiveBufferedLine(char *line, Link link) {
+  return receiveMessage(line, link);
 }
 
 void setup() {
   actionSeq = esp_random();
   Serial.setRxBufferSize(4096);
-  Serial.setTxBufferSize(4096);
+  Serial.setTxBufferSize(board::serialTxBytes);
   Serial.begin(115200);
   pinMode(TFT_BL, OUTPUT);
   digitalWrite(TFT_BL, LOW);
@@ -1061,10 +1255,22 @@ void setup() {
   displayPrefs.begin("buddy-display", false);
   inverted = displayPrefs.getBool("inverted", board::defaultInverted);
   lcd.invertDisplay(inverted);
+  // On the classic ESP32 initialize the controller first, then allocate the
+  // contiguous frame and both JSON pools before the smaller sprite.
+#ifndef BOARD_HAS_PSRAM
+  bool linksReady = beginLinks() && beginFrames();
+#endif
   state = new DynamicJsonDocument(board::jsonCapacity);
-  incoming = new DynamicJsonDocument(board::jsonCapacity);
-  if (!state->capacity() || !incoming->capacity() || !beginDisplay() ||
-      !beginLinks()) {
+  incoming = new DynamicJsonDocument(1024);
+  bool displayReady =
+      state->capacity() && incoming->capacity() && beginDisplay();
+#ifdef BOARD_HAS_PSRAM
+  bool linksReady = displayReady && beginLinks();
+#endif
+  if (!linksReady || !displayReady) {
+    ota::confirmBoot(false);
+    if (!board::concurrentRadios && !bluetoothActive() && networkSaved())
+      switchRadio();
     lcd.fillScreen(TFT_BLACK);
     lcd.drawString("Insufficient memory", 15, 120, 2);
     digitalWrite(TFT_BL, HIGH);
@@ -1080,12 +1286,18 @@ void setup() {
   ledcSetup(0, 5000, 8);
   ledcAttachPin(TFT_BL, 0);
   backlight();
+  ota::confirmBoot(hasTouch && sound::ready);
   Serial.println("ORC Buddy ready");
 }
 void loop() {
+  bool updating = ota::active();
   pollLinks();
+  ota::poll();
+  if (updating != ota::active()) {
+    down = false;
+    dirty = true;
+  }
   uint32_t now = millis();
-#ifdef BUDDY_WIRELESS
   if (trustPage == Pair && trust::code().length())
     trustScreen(Compare);
   if ((trustPage == Pair || trustPage == Compare) && !pairingOpen()) {
@@ -1094,7 +1306,6 @@ void loop() {
   }
   if ((trustPage == List || trustPage == Forget) && now - trustSince > 90000)
     trustScreen(Closed);
-#endif
   if (connected && now - received > 30000) {
     connected = false;
     page = Home;

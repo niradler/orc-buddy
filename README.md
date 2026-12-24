@@ -9,10 +9,12 @@ All three profiles share the same Home, Inbox, Feed and confirmation screens. Ch
 | Board | PlatformIO environment | Connection | Display defaults |
 | --- | --- | --- | --- |
 | Freenove FNK0104B, ESP32-S3 | `fnk0104b` | USB, Bluetooth or Wi-Fi | 100% brightness, inversion on |
-| 2.8-inch ESP32 CYD, ILI9341 | `cyd` | USB | 60% brightness, inversion on |
-| 2.8-inch ESP32 CYD, ST7789 (often dual USB) | `cyd-st7789` | USB | 60% brightness, inversion off |
+| 2.8-inch ESP32 CYD, ILI9341 | `cyd` | USB + Bluetooth or Wi-Fi | 60% brightness, inversion on |
+| 2.8-inch ESP32 CYD, ST7789 (often dual USB) | `cyd-st7789` | USB + Bluetooth or Wi-Fi | 60% brightness, inversion off |
 
-The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch. Freenove has capacitive touch and also supports sound, battery readings and wireless startup on Windows.
+The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch. All boards support USB, Bluetooth, Wi-Fi and the same sound controls. CYD uses one radio at a time. Freenove has capacitive touch, battery readings and concurrent radios. All three profiles support [Bluetooth Low Energy (BLE) pairing](#trust-a-computer-over-bluetooth) and automatic Bluetooth startup on Windows.
+
+**Updating a Buddy you already use?** Use [USB](#build-firmware-from-source) when a data cable connects it to the computer. Without a data cable, [update over the air](#update-firmware-over-the-air) using its paired Wi-Fi or Bluetooth connection. First installation and recovery require USB.
 
 1. Get the [source checkout](#build-firmware-from-source) and [flash the matching firmware](docs/firmware.md). The Freenove release bundle is for `fnk0104b` only.
 2. Run `bun install --frozen-lockfile`, then `bun run buddy --list-ports` to find the board.
@@ -32,13 +34,19 @@ Connect Buddy by USB and run `bun run buddy --list-ports`. Replace `COM3` with t
 bun run buddy --device COM3
 ```
 
-The display shows live session counts, active work, daily token usage and alerts. Tap **Inbox** to review an item. Tap **Feed** to review notifications and mark one read. The badge shows the total unread count. Buddy puts unread items first within the latest 50 notifications. On Freenove, Buddy starts muted. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
+The display shows live session counts, active work, daily token usage and alerts. Tap **Inbox** to review an item. Tap **Feed** to review notifications and mark one read. The badge shows the total unread count. Buddy puts unread items first within the latest 50 notifications. Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. Firmware can detect the audio driver but cannot tell if a speaker is attached. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
 
-Tap **ORC** in the top left to switch between portrait and landscape, even when offline. Buddy remembers the layout after a restart. On CYD, hold **ORC** for one second on Home to toggle and save color inversion. Turning the display during confirmation cancels the selection. Review the request again to send a response.
+## Device settings
+
+Tap **ORC ☰** in the top left to open **Settings**, even when offline. Tap **Back** to close it. Opening Settings cancels an unfinished confirmation and restarts the request review. If a response is being sent, wait for its result first.
+
+- **Rotate** switches between portrait and landscape. **Invert colors** toggles the panel colors. Buddy remembers both settings after a restart.
+- Use **−** and **+** to adjust **Brightness** for the current session. **Sleep** turns the screen off. Tap the screen to wake it.
+- **Pairing** opens the trusted computer list. Tap **Add PC** to pair over Bluetooth on any supported board.
 
 ## Build firmware from source
 
-Back up the board first. Install PlatformIO Core and update the bridge and firmware together. This example targets the ILI9341 CYD on COM3. Replace `cyd` in both commands with your [board's environment](#choose-your-board) and `COM3` with the verified port.
+Install PlatformIO Core and keep the bridge and firmware on matching versions. For a first install, back up any existing firmware you need to keep. Stop the bridge and serial monitor before flashing. This USB example targets the ILI9341 CYD on COM3. Substitute your [board environment](#choose-your-board) and verified port. If the target is already running Buddy and has no USB data connection, follow the [OTA instructions](#update-firmware-over-the-air) instead.
 
 ```sh
 git clone https://github.com/niradler/orc-buddy.git
@@ -54,7 +62,7 @@ Close the serial monitor before starting the bridge. Run `bun run buddy --simula
 
 Stop the live bridge. Run `bun run demo COM3`, open **Inbox**, choose **Allow** or **Deny** and hold to confirm. Answer the colour question and watch the terminal record both choices. This demo keeps sample data in memory and never contacts ORC or runs commands. Stop with Ctrl+C and restart to replay.
 
-For Freenove Bluetooth, pair first and run `python radio.py --ble --bridge bun bridge/demo.ts`. Use `bun run demo --check` to test without hardware.
+For Bluetooth, pair first and run `python radio.py --ble --bridge bun bridge/demo.ts`. Use `bun run demo --check` to test without hardware.
 
 ## Answer a request
 
@@ -64,18 +72,18 @@ For Freenove Bluetooth, pair first and run `python radio.py --ble --bridge bun b
 
 Text that cannot be shown completely, complex actions, free text, multiple selections and native terminal waits require review in ORC. Secret questions stay off the device. Commands and notifications may still contain sensitive text. Anyone holding a paired Buddy can act on displayed requests. Keep the device and its USB connection trusted. Restrict a bridge with `--project <id>` to avoid showing unrelated work. Account-wide token usage is hidden in this mode.
 
-## Wireless pairing (Freenove only)
+## Wireless pairing
 
-Stop any running bridge first. From the `orc-buddy` checkout, use Python 3.11 or newer in a virtual environment and run `python -m pip install -r requirements.txt`.
+Stop any running bridge first. Keep only the target Buddy powered during Bluetooth discovery. Update the firmware and `radio.py` together so large CYD inboxes transfer in small encrypted pieces. From the `orc-buddy` checkout, use Python 3.11 or newer in a virtual environment and run `python -m pip install -r requirements.txt`.
 
 ### Trust a computer over Bluetooth
 
-1. Hold **ORC** for a second and release. Tap **Add PC** in **Trusted computers**. You have 90 seconds to start pairing.
+1. Tap **ORC ☰** → **Pairing** → **Add PC**. You have 90 seconds to start pairing.
 2. On the new computer, run `python radio.py --pair-ble --name "Studio laptop"`. Give each computer a distinct name.
 3. Check that the name and all six digits match on both screens. If anything differs or you didn't start pairing, tap **Deny**. If they match, hold **Allow** for one second and release within a minute.
 4. Wait for **Trusted** in the terminal. Run `python radio.py --ble --check` to check the connection, then `python radio.py --ble` to keep the feed live.
 
-Buddy remembers up to four computers. Stop the previous bridge before switching computers. Hold **ORC**, tap a computer and hold **Forget** to revoke its access. If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
+Buddy remembers up to four computers. Stop the previous bridge before switching computers. Tap **ORC ☰** → **Pairing**, select a computer and hold **Forget** to revoke access. If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
 
 The adapter keeps one device key per user in `~/.orc/buddy.key`. Keep it private. To switch devices, use `--replace` with `--pair-ble`. This replaces the local key after verification. Forget the computer on the previous device separately.
 
@@ -87,29 +95,49 @@ Run `python radio.py --pair COM3` with the serial bridge stopped. This replaces 
 
 For a paired Buddy, stop the bridge and run `python radio.py --ble --setup-wifi` to configure Wi-Fi over encrypted Bluetooth. To configure it during USB pairing, use `python radio.py --pair COM3 --setup-wifi` and enter a 2.4 GHz network and password at the prompts. The board shows its address when offline. Run `python radio.py --wifi <device-ip>`. The computer connects to TCP port 7718 on the board. Use a trusted network. USB recovery without `--setup-wifi` clears the saved network and all previous pairings. The pairing key and Wi-Fi settings are stored in device flash without hardware-backed encryption.
 
+On **CYD**, saving a network restarts Buddy in Wi-Fi mode. Read its IP on Home and run `python radio.py --wifi <device-ip>`. To switch back, tap **ORC → Pairing → Use BLE** even if the network is unavailable. To use the saved network again, tap **ORC → Pairing → Use Wi-Fi**. Switching restarts the board and keeps trusted computers. USB works in either mode. To change the password, switch back to BLE and repeat setup.
+
 ### Run the bridge
 
-For automatic recovery on a trusted network, run `python radio.py --ble --fallback-wifi <device-ip>`. The bridge starts on Bluetooth. After a disconnect or timeout it tries the other link, authenticates again and stays on the working link. It never retries a tap across connections. Check ORC before repeating an interrupted decision. Bluetooth discovery and timeouts can take tens of seconds. Use Wi-Fi directly if Bluetooth is unreliable.
+For automatic recovery on a trusted network with Freenove, run `python radio.py --ble --fallback-wifi <device-ip>`. The bridge starts on Bluetooth. After a disconnect or timeout it tries the other link, authenticates again and stays on the working link. It never retries a tap across connections. Check ORC before repeating an interrupted decision. Bluetooth discovery and timeouts can take tens of seconds. Use Wi-Fi directly if Bluetooth is unreliable.
 
 Use one bridge at a time. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
+
+### Update firmware over the air
+
+Use OTA when there is no USB data cable. Keep Buddy powered and stop any running bridge, including the background bridge. Wait for the display to return to offline Home. The board must already have OTA-capable firmware and this computer must be [paired](#trust-a-computer-over-bluetooth). Install the [radio dependencies](#wireless-pairing) first.
+
+1. **Identify the target.** Use Wi-Fi if Buddy shows a reachable IP address. Otherwise use BLE if Buddy is in Bluetooth mode. On CYD, [switch radios](#connect-over-wi-fi) if needed. Keep only the intended Buddy in range for BLE discovery.
+2. **Check the running firmware.** Run the matching `--check` command below. Confirm `board`, note `app_slot` and check that `ota_size` is positive. If OTA support is missing, install the current firmware over USB first.
+3. **Build from trusted source.** For a board reporting `cyd-st7789`, run `pio run -e cyd-st7789`. Substitute the exact reported [board environment](#choose-your-board) in the build and file path. Use only the production `firmware.bin` for that profile.
+4. **Send the update.** Choose one row. Replace the example IP with the address on Buddy.
+
+| Connection | Check before and after | Install |
+| --- | --- | --- |
+| Wi-Fi | `python radio.py --wifi 192.0.2.10 --check` | `python radio.py --wifi 192.0.2.10 --update .pio/build/cyd-st7789/firmware.bin` |
+| Bluetooth | `python radio.py --ble --check` | `python radio.py --ble --update .pio/build/cyd-st7789/firmware.bin` |
+
+Match the board name and all 12 hash characters on the display and in the terminal. If they match, hold **Install** for one second within a minute. Otherwise tap **Cancel**. BLE can take several minutes. Keep power connected through the restart.
+
+Run the same check again, using the new IP if it changed. Confirm the same board, the other app slot and `updating: false` before restarting the bridge. An interrupted write leaves the original slot selected. If the final acknowledgement is lost, check which slot booted before doing anything else. Use [USB recovery](docs/firmware.md#build-and-flash-from-source) if neither paired connection works.
 
 ### Start automatically on Windows
 
 Pair Buddy first and stop any foreground bridge. Install the radio dependencies in a virtual environment named `.venv` in this checkout, or pass `--python <path-to-python.exe>` to the installer. Use a stable checkout and Bun installation. Make sure the usual ORC credentials are available to your Windows user at sign-in. A variable set only in the current terminal will not reach Task Scheduler.
 
 ```powershell
-bun run buddy install --wifi <device-ip>
+bun run buddy install
 bun run buddy status
 bun run buddy uninstall
 ```
 
-Install starts one windowless bridge immediately and at each Windows sign-in. With `--wifi`, it starts on Wi-Fi and tries Bluetooth if the link drops. Omit the flag for Bluetooth only. Include `--project <id>` to restrict the feed. Reinstall with the desired options after moving the checkout, changing interpreters or changing the board address. The task uses your interactive account without storing a password. The task definition contains local paths and optional device IP and project ID. Keep this checkout trusted.
+Install starts one windowless bridge immediately and at each Windows sign-in. On Freenove, add `--wifi <device-ip>` to the install command to start on Wi-Fi and try Bluetooth if the link drops. Omit the flag for Bluetooth only. Include `--project <id>` to restrict the feed. Reinstall with the desired options after moving the checkout, changing interpreters or changing the board address. The task uses your interactive account without storing a password. The task definition contains local paths and optional device IP and project ID. Keep this checkout trusted.
 
 Windows checks every minute and starts the worker if it has stopped. Duplicate starts are ignored. The bridge retries connection errors itself. Status reports the last authenticated feed acknowledgment and stops reporting online after 30 seconds without one. The latest timestamp, transport, process ID, event and latency are kept in `~/.orc/buddy-status.json`. Uninstall stops the task and preserves pairing. The bridge needs the PC awake, the user signed in and ORC available.
 
 ### Change device settings
 
-To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--brightness 75` (1–100), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Battery percentage is a voltage-based estimate and may read high on USB power.
+To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--brightness 75` (1–100), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Only Freenove measures battery voltage. Its battery percentage is a voltage-based estimate and may read high on USB power.
 
 ## Verify a build
 

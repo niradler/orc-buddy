@@ -7,10 +7,22 @@ All profiles use a 240×320 panel. Check the actual controller and wiring. USB c
 | PlatformIO environment | Hardware | Touch | Links | Default colors and backlight |
 | --- | --- | --- | --- | --- |
 | `fnk0104b` | Freenove FNK0104B, ESP32-S3, 16 MB flash, 8 MB octal PSRAM, ILI9341 | FT6336U | USB, BLE, Wi-Fi | Inversion on, 100% |
-| `cyd` | ESP32-2432S028R, classic ESP32, 4 MB flash, ILI9341 | XPT2046 | USB | Inversion on, 60% |
-| `cyd-st7789` | Classic 4 MB CYD with ST7789, often dual USB | XPT2046 | USB | Inversion off, 60% |
+| `cyd` | ESP32-2432S028R, classic ESP32, 4 MB flash, ILI9341 | XPT2046 | USB + BLE or Wi-Fi | Inversion on, 60% |
+| `cyd-st7789` | Classic 4 MB CYD with ST7789, often dual USB | XPT2046 | USB + BLE or Wi-Fi | Inversion off, 60% |
 
-Only Freenove includes the ES8311 sound driver and battery readings. CYD uses a 16-color screen buffer and parses USB frames in place so a complete 64 KiB request frame fits without PSRAM. Use a stylus or steady pressure on its resistive screen.
+Freenove uses the ES8311, supports both radios together and measures battery voltage through its onboard divider. The standard CYD routes DAC2 on GPIO26 to its amplified P4 speaker connector. It has no dedicated battery sensing circuit. See the [CYD pinout](https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display/blob/main/PINS.md) and [schematic](https://www.ardboard.com/downloads/ESP32_2432S028R_Schematics.pdf).
+
+Both CYDs start with Bluetooth and switch to Wi-Fi after [network setup](../README.md#connect-over-wi-fi). Switching radios in **ORC → Pairing** restarts the board. USB stays available in either mode. Both CYD builds draw a 16-color screen in four strips and parse USB, Bluetooth and Wi-Fi frames in place. This leaves room for a complete 64 KiB inbox without PSRAM. Tap **ORC** then **Pairing** to [trust a computer over Bluetooth](../README.md#trust-a-computer-over-bluetooth). Use a stylus or steady pressure on its resistive screen.
+
+## Choose the update connection
+
+| Situation | Update path |
+| --- | --- |
+| First install, recovery, partition change or bench build | Use a USB data cable and the correct board profile. |
+| Existing Buddy connected by USB | Use the verified serial port and the PlatformIO upload command below. |
+| Existing Buddy without a data cable | Use [paired OTA](../README.md#update-firmware-over-the-air) over Wi-Fi if reachable, otherwise over active BLE. |
+
+For OTA, verify the running profile and inactive slot capacity before sending the production app. Keep the bootloader, partition table and combined flash images out of the OTA command. The paired connection authenticates the computer. The hash verifies the file transfer. Only install images you trust.
 
 ## Build and flash from source
 
@@ -26,7 +38,7 @@ bun run demo COM3
 
 The optional check requires pyserial. It verifies the local build and the running profile, rotates from idle Home and restores the layout. Check upload hashes, then test **Inbox** and **Feed** with the offline demo. Stop the demo before running the [USB bridge](../README.md#connect-to-orc).
 
-Tap **ORC** to rotate. On CYD Home, hold **ORC** for one second to switch between normal and inverted colors. The preference survives restarts and firmware updates. If the display is blank or distorted, verify the panel and wiring before changing profiles. Both CYD profiles use the same MCU and a successful upload cannot distinguish them.
+Tap **ORC ☰** to open [Settings](../README.md#device-settings). Choose **Rotate** or **Invert colors** and tap **Back** when finished. Both preferences survive restarts and firmware updates. If the display is blank or distorted, verify the panel and wiring before changing profiles. Both CYD profiles use the same MCU and a successful upload cannot distinguish them.
 
 ## Install a Freenove release bundle
 
@@ -45,7 +57,7 @@ python -m esptool --chip esp32s3 --port COM3 flash_id
 python -m esptool --chip esp32s3 --port COM3 write_flash 0x0 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 firmware.bin
 ```
 
-**Update an existing Buddy** with this same partition layout and the default app slot by writing only the application. Keep the current bridge and firmware on matching versions.
+**Application-only USB update for Freenove.** The command below assumes the same partition layout and `app0` selected. OTA alternates slots. If `app1` is selected or the current slot is unknown, use the [PlatformIO USB procedure](#build-and-flash-from-source) instead. Keep the bridge and firmware on matching versions.
 
 ```sh
 python -m esptool --chip esp32s3 --port COM3 write_flash 0x10000 firmware.bin
@@ -55,7 +67,7 @@ Wait for hash verification and restart. The display should show the disconnected
 
 ## Maintain the board profiles
 
-Keep shared flags and pinned dependencies in `[env]` in [platformio.ini](../platformio.ini). Extend `cyd_base` for a different controller on the same wiring. For a new hardware family, define the MCU, partitions, display pins, source filter and dependencies in its environment. Set capabilities, touch pins and brightness in [board.h](../src/board.h). Match the link driver and memory budget. The USB-only driver owns two line buffers and the wireless driver copies strings into larger JSON documents.
+Keep shared flags and pinned dependencies in `[env]` in [platformio.ini](../platformio.ini). Extend `cyd_base` for a different controller on the same wiring. For a new hardware family, define the MCU, partitions, display pins, source filter and dependencies in its environment. Set capabilities, touch pins and brightness in [board.h](../src/board.h). All profiles use `link.cpp` and `trust.cpp`. Set `board::concurrentRadios` according to the runtime RAM budget. The classic ESP32 releases Bluetooth controller memory for Wi-Fi until the next boot. Profiles without PSRAM also compile `usb.cpp` and share two bounded buffers across USB, BLE and Wi-Fi. One holds the visible snapshot while the next is assembled. A filtered read identifies each complete message before parsing it. Commands use a small document so a status poll cannot replace the visible inbox. The larger document is reserved for snapshots. PSRAM profiles copy snapshot strings into the document. Size the sprite and JSON pools together, then check free and largest byte-addressable heap blocks during pairing and a full inbox transfer.
 
 Each touch driver returns portrait pixels through [touch.h](../src/touch.h). Keep rotation, drawing, request review and actions shared. New resolutions require layout and hit-test work. The sprite reuses its allocation across rotations, so recheck geometry and LCD readback when upgrading TFT_eSPI.
 

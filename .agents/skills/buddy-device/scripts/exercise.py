@@ -30,15 +30,27 @@ def exercise(port, board):
     require(
         not any(
             initial[k]
-            for k in ("live", "waiting", "sleeping", "screen", "trust_screen")
+            for k in (
+                "live",
+                "waiting",
+                "sleeping",
+                "screen",
+                "trust_screen",
+                "menu_open",
+            )
         ),
         "Requires idle offline Home",
     )
     require(
-        not initial["wireless"]
-        and not initial["audio"]
+        initial["wireless"]
+        and initial["wifi"]
+        and initial["ble_active"]
+        and not initial["concurrent_radios"]
+        and initial["ble_chunk"] == 1024
+        and initial["audio"]
+        and initial["muted"]
         and "battery_mv" not in initial,
-        "Expected USB-only hardware",
+        "Expected CYD in Bluetooth mode",
     )
     for _ in range(5):
         for orientation in ["landscape", "portrait"]:
@@ -54,6 +66,46 @@ def exercise(port, board):
         require(status()["inverted"] == value, "Inversion failed")
     exchange(port, "control", field="inverted", value=initial["inverted"])
     print("Rotations and color controls passed")
+    tap(25, 16)
+    row = status()
+    require(row["menu_open"] and row["width"] == 240, "Tap must open Settings")
+    exchange(port, "panel")
+    tap(9, 80)
+    tap(80, 112)
+    require(status()["width"] == 240, "Rotation hit outside its button")
+    tap(10, 71)
+    row = status()
+    require(row["menu_open"] and row["width"] == 320, "Menu rotation failed")
+    exchange(port, "panel")
+    tap(120, 115)
+    require(status()["inverted"] != initial["inverted"], "Menu inversion failed")
+    tap(120, 115)
+    require(status()["inverted"] == initial["inverted"], "Inversion not restored")
+    tap(30, 164)
+    require(status()["brightness"] == max(1, initial["brightness"] - 10), "Dim failed")
+    tap(280, 164)
+    require(status()["brightness"] == max(11, initial["brightness"]), "Brighten failed")
+    exchange(port, "control", field="brightness", value=initial["brightness"])
+    tap(40, 25)
+    require(not status()["menu_open"], "Back did not close Settings")
+    send({"cmd": "tap", "raw": True, "x": 223, "y": 25, "ms": 1200})
+    row = status()
+    require(
+        row["menu_open"]
+        and row["width"] == 320
+        and row["inverted"] == initial["inverted"],
+        "Hold triggered an old shortcut",
+    )
+    tap(180, 70)
+    tap(175, 285)
+    require(status()["trust_screen"] == 1, "Pairing did not open")
+    tap(35, 285)
+    require(status()["menu_open"], "Back did not return to Settings")
+    tap(60, 285)
+    row = status()
+    require(row["sleeping"] and not row["menu_open"], "Sleep did not dismiss Settings")
+    exchange(port, "control", field="sleep", value=False)
+    print("Settings, both LCD readbacks, bounds, raw hold, brightness and sleep passed")
     item = {
         "kind": "approval",
         "id": "bench",
@@ -93,6 +145,16 @@ def exercise(port, board):
     require(status()["reviewed"], "Request not rendered")
     tap(50, 230)
     require(status()["screen"] == 3, "Missing confirmation")
+    tap(25, 16)
+    row = status()
+    require(row["menu_open"] and row["screen"] == 1, "Confirmation stayed active")
+    tap(160, 230, 1050)
+    send({"cmd": "status"})
+    require(expect("ack", "status")["menu_open"], "Tap reached a hidden action")
+    tap(40, 25)
+    require(status()["reviewed"], "Inbox did not redraw")
+    tap(50, 230)
+    require(status()["screen"] == 3, "Could not reselect after Back")
     tap(160, 230, 100)
     send({"cmd": "status"})
     require(not expect("ack", "status")["waiting"], "Short press submitted")
@@ -106,7 +168,9 @@ def exercise(port, board):
         "Wrong action",
     )
     send({"ack": "respond", "seq": 0, "ok": True})
-    require(status()["waiting"], "Wrong sequence cleared pending state")
+    tap(25, 16)
+    row = status()
+    require(row["waiting"] and not row["menu_open"], "Pending state was hidden")
     send({"ack": "respond", "seq": action["seq"], "ok": True})
     require(not status()["waiting"], "Response not accepted")
     send(snapshot)

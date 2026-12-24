@@ -16,7 +16,90 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from background import record
-from radio import Outbox, Pairing, Session, controls, maintain_link
+from radio import (
+    Outbox,
+    Pairing,
+    Session,
+    controls,
+    firmware_offer,
+    frame_parts,
+    install_firmware,
+    maintain_link,
+)
+
+
+class UpdateTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        data = bytearray(4224)
+        data[0] = 0xE9
+        data[23] = 1
+        data[32:36] = bytes.fromhex("3254cdab")
+        data.extend(b"ORC-BUDDY/cyd/production-v1\x00")
+        self.image = bytes(data) + hashlib.sha256(data).digest()
+        self.status = {"board": "cyd", "ota_size": 0x140000}
+
+    def test_rejects_wrong_board_invalid_image_and_busy_device(self):
+        for status in (
+            {},
+            dict(self.status, board="cyd-st7789"),
+            dict(self.status, ota_size=2048),
+            dict(self.status, live=True),
+            dict(self.status, waiting=True),
+            dict(self.status, trust_screen=1),
+        ):
+            with self.assertRaises(ValueError):
+                firmware_offer(self.image, status)
+        for image in (
+            b"",
+            b"\0" + self.image[1:],
+            self.image[:-1],
+            self.image + b"compare_code",
+        ):
+            with self.assertRaises(ValueError):
+                firmware_offer(image, self.status)
+
+    async def test_waits_for_confirmation_and_checks_each_offset(self):
+        offer = firmware_offer(self.image, self.status)
+        self.assertEqual(offer["sha256"], hashlib.sha256(self.image).hexdigest())
+
+        class Channel:
+            @staticmethod
+            def pack(data):
+                return data
+
+            @staticmethod
+            def unpack(data):
+                return data
+
+        for offsets in ([1], [0, 4095], [0, 4096, len(self.image)]):
+            send_log = []
+            replies = asyncio.StreamReader()
+
+            async def send(data, log=send_log):
+                log.append(data)
+
+            for offset in offsets:
+                replies.feed_data(
+                    json.dumps({"ack": "update", "ok": True, "offset": offset}).encode()
+                    + b"\n"
+                )
+            replies.feed_eof()
+            with patch("builtins.print"):
+                action = install_firmware(self.image, offer, Channel(), replies, send)
+                if len(offsets) == 3:
+                    await action
+                else:
+                    with self.assertRaises(RuntimeError):
+                        await action
+            self.assertEqual(json.loads(send_log[0]), offer)
+            self.assertEqual(len(send_log), {1: 1, 2: 5, 3: 6}[len(offsets)])
+            self.assertTrue(
+                all(packet[0] == 4 and len(packet) <= 1025 for packet in send_log[1:])
+            )
+            if len(offsets) == 3:
+                self.assertEqual(
+                    b"".join(packet[1:] for packet in send_log[1:]), self.image
+                )
 
 
 class StatusTest(unittest.TestCase):
@@ -62,6 +145,27 @@ class RadioTest(unittest.TestCase):
         self.key = secrets.token_bytes(32)
         self.challenge = base64.b64encode(secrets.token_bytes(16))
         self.link = Session(self.key, self.challenge)
+
+    def test_compact_frames(self):
+        for size in (1, 1024, 1025, 2048, 2049, 65536):
+            line = b"x" * size
+            self.assertEqual(list(frame_parts(line)), [line])
+            parts = list(frame_parts(line, 1024))
+            if size <= 1024:
+                self.assertEqual(parts, [line])
+                continue
+            self.assertEqual([p[0] for p in parts], [1] + [2] * (len(parts) - 2) + [3])
+            self.assertTrue(all(len(p) == 1025 for p in parts[:-1]))
+            self.assertTrue(1 < len(parts[-1]) <= 1025)
+            self.assertEqual(b"".join(p[1:] for p in parts), line)
+
+    def test_invalid_frame_limits(self):
+        for size in (0, 65537):
+            with self.assertRaises(ValueError):
+                list(frame_parts(b"x" * size, 1024))
+        for chunk in (0, True, 1024.0, "1024", 8192):
+            with self.assertRaises(ValueError):
+                list(frame_parts(b"{}", chunk))
 
     def test_pairing_binds_both_keys_challenge_and_name(self):
         host = Pairing("Studio laptop", self.challenge)
@@ -140,6 +244,26 @@ class RadioTest(unittest.TestCase):
 
 
 class SchedulingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_forward_progress_extends_the_stall_timer(self):
+        box = Outbox()
+        box.put(b'{"sessions":{}}'.ljust(65536))
+        await box.get()
+        box.put(b'{"sessions":{},"t":2}')
+        box.deadline = asyncio.get_running_loop().time() + 0.05
+        pending = asyncio.create_task(box.get())
+        await asyncio.sleep(0)
+        box.progress(8192)
+        await asyncio.sleep(0.1)
+        self.assertFalse(pending.done())
+        for value in (0, 8192, 65536, True, "16384"):
+            with self.assertRaises(ConnectionError):
+                box.progress(value)
+        box.acknowledged()
+        self.assertEqual(await pending, b'{"sessions":{},"t":2}')
+        box.acknowledged()
+        with self.assertRaises(ConnectionError):
+            box.progress(8192)
+
     async def test_stalled_feed_keeps_only_latest_and_allows_actions(self):
         box = Outbox()
         box.put(b'{"sessions":{},"t":1}')
