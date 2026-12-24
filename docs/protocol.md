@@ -11,7 +11,7 @@ Run `bun run buddy --help` from this checkout. Use `--device <port>` for USB and
 
 ## Protocol v1
 
-After accepting a snapshot, Buddy sends `{"ack":"snapshot","ok":true}`. The wireless adapter sends one snapshot at a time and keeps only the newest pending update. Action replies take priority. An 18-second acknowledgement timeout triggers reconnection. Never replay a decision after a connection loss.
+After accepting a snapshot, Buddy sends `{"ack":"snapshot","ok":true}`. The wireless adapter sends one snapshot at a time and keeps only the newest pending update. Action replies take priority. An 18-second stall triggers reconnection. Compact BLE reports authenticated progress every 8192 bytes while a larger frame is in flight. Only an increasing byte count below the frame length extends the stall timer. Progress never renews the displayed inbox or enables a decision. Never replay a decision after a connection loss.
 
 Each snapshot carries `v`, Unix seconds `t`, `mood`, `sessions`, `needs_you`, `recent`, `unread` and `tokens_today`. The bridge sends changes and checks the API at ten-second intervals. Frames are limited to 64 KiB. Device commands are validated against the displayed items.
 
@@ -27,13 +27,13 @@ Other commands are `answer` with `id` and `choice`, `read` with `id`, and `ping`
 
 The status field `menu_open` is true while Settings covers the underlying `screen`. Check both `menu_open` and `trust_screen` before treating Home as idle. Opening Settings cancels confirmation and resets the current review. A pending response stays visible until it resolves.
 
-USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `wifi`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. All current profiles report `wireless: true` for Bluetooth. Only Freenove reports `wifi: true`. CYD rejects network setup, USB recovery with network credentials and sound controls.
+USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `wifi`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. All current profiles report `wireless: true` for Bluetooth. All boards support `wifi` and `audio`. The `audio` flag indicates driver initialization. Only Freenove reports battery measurements. On CYD, `concurrent_radios` is false. `ble_active` indicates the current Bluetooth mode, `wifi_saved` means a network is configured, and a nonempty `ip` indicates station association. Saving credentials over authenticated BLE restarts CYD in Wi-Fi mode. Use the Pairing menu to return to BLE without network access.
 
-### Compact BLE frames
+### Compact radio frames
 
-Read the authenticated status before sending snapshots. When `ble_chunk` is absent, send one encrypted JSON frame as usual. A CYD reports `ble_chunk: 1024`. Send JSON of up to 1024 bytes unchanged. For larger frames, split the UTF-8 bytes into pieces of up to 1024 bytes. Prefix each piece with one binary byte, `0x01` for the first, `0x02` for each middle piece and `0x03` for the final piece. Only the last piece may be short. Encrypt and authenticate each piece individually using successive session sequence numbers. Send all pieces in order before sending another message. Expect one reply for the complete JSON frame.
+Read the authenticated status before sending snapshots. When `ble_chunk` is absent, send one encrypted JSON frame as usual. A CYD reports `ble_chunk: 1024`. Send JSON of up to 1024 bytes unchanged. For larger frames, split the UTF-8 bytes into pieces of up to 1024 bytes. Prefix each piece with one binary byte, `0x01` for the first, `0x02` for each middle piece and `0x03` for the final piece. Only the last piece may be short. Encrypt and authenticate each piece individually using successive session sequence numbers. Send all pieces in order before sending another message. Expect one final reply for the complete JSON frame. Consume intermediate BLE messages such as `{"ack":"progress","bytes":8192}` inside the adapter.
 
-The device discards incomplete transfers after five seconds without a piece, on disconnect, or when a new message begins. Orphan continuations and frames over 65,536 bytes are ignored. USB and BLE share the receive buffer on CYD. Run one bridge at a time.
+The device discards incomplete transfers after five seconds without a piece, on disconnect, or when a new message begins. Orphan continuations and frames over 65,536 bytes are ignored. The same framing applies on Wi-Fi. USB and both radios share the receive buffer on CYD. Run one bridge at a time.
 
 ### Display controls
 

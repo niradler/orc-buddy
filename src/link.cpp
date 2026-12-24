@@ -3,8 +3,9 @@
 #include "trust.h"
 #include <NimBLEDevice.h>
 #include <Preferences.h>
-#ifdef BUDDY_WIFI
 #include <WiFi.h>
+#ifdef BUDDY_CYD
+#include <esp_bt.h>
 #endif
 #include <atomic>
 #include <mbedtls/base64.h>
@@ -22,11 +23,9 @@ uint32_t windowEnd = 0, pairGeneration = 0, lastActivity = 0;
 int owner = -1;
 bool comparing = false;
 NimBLECharacteristic *channel, *hello;
-#ifdef BUDDY_WIFI
 WiFiServer server(7718, 1);
 WiFiClient client;
 uint32_t lastWifi;
-#endif
 std::atomic<uint16_t> notifySize{20};
 void sendBle(const String &wire) {
   const size_t width = notifySize.load();
@@ -37,6 +36,7 @@ void sendBle(const String &wire) {
   }
 }
 QueueHandle_t queue;
+bool configured;
 #ifdef BOARD_HAS_PSRAM
 constexpr size_t maxPacket = 512, queueDepth = 32, maxPayload = 65536;
 #else
@@ -68,9 +68,7 @@ struct Reader {
         line = "";
       return ready;
     }
-    if (line.length() >= maxWire)
-      dropped = true;
-    if (!dropped && c != '\r' && !line.concat(c))
+    if (!dropped && c != '\r' && (line.length() >= maxWire || !line.concat(c)))
       dropped = true;
     return false;
   }
@@ -173,14 +171,12 @@ struct Session {
     plain[n - 28] = 0;
     rx++;
     host = peer;
-#ifdef BOARD_HAS_PSRAM
-#ifdef BUDDY_WIFI
     if (link == WIFI)
       lastWifi = millis();
-#endif
+#ifdef BOARD_HAS_PSRAM
     receiveLine(String((char *)plain.get()), link);
 #else
-    receiveBleFrame(plain.get(), n - 28);
+    receiveRadioFrame(plain.get(), n - 28, link);
 #endif
   }
   void send(const String &line, Link link) {
@@ -207,18 +203,14 @@ struct Session {
       return;
     tx++;
     String wire = encode(buf.get(), n + 28) + "\n";
-#ifdef BUDDY_WIFI
     if (link == WIFI) {
       client.print(wire);
       return;
     }
-#endif
     sendBle(wire);
   }
 } ble;
-#ifdef BUDDY_WIFI
 Session wifi;
-#endif
 String nonce() {
   uint8_t bytes[16];
   esp_fill_random(bytes, sizeof(bytes));
@@ -262,14 +254,9 @@ const char *linkName(Link l) {
   return l == USB ? "USB" : l == BLE ? "BLE" : "WiFi";
 }
 String stationAddress() {
-#ifdef BUDDY_WIFI
   return WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : "";
-#else
-  return "";
-#endif
 }
 bool configureNetwork(JsonObjectConst config) {
-#ifdef BUDDY_WIFI
   if (!config["ssid"].is<const char *>() || !config["pass"].is<const char *>())
     return false;
   JsonString name = config["ssid"], password = config["pass"];
@@ -283,10 +270,7 @@ bool configureNetwork(JsonObjectConst config) {
   if (record.length() > 768 ||
       prefs.putString("network", record) != record.length())
     return false;
-  return true;
-#else
-  return false;
-#endif
+  return board::concurrentRadios || prefs.putBool("preferBLE", false);
 }
 bool pairDevice(JsonObjectConst config) {
   const char *k = config["key"] | "";
@@ -296,27 +280,20 @@ bool pairDevice(JsonObjectConst config) {
       mbedtls_base64_decode(decoded, 32, &len, (const uint8_t *)k, 44) ||
       len != 32)
     return false;
-#ifdef BUDDY_WIFI
   String name = config["ssid"] | "", password = config["pass"] | "";
   if (name.length() > 32 || password.length() > 63 ||
       (name.length() && password.length() < 8))
     return false;
-#else
-  if (config.containsKey("ssid") || config.containsKey("pass"))
-    return false;
-#endif
   if (!trust::recover(decoded))
     return false;
-#ifdef BUDDY_WIFI
   prefs.putString("network", "");
   prefs.putString("ssid", name);
   prefs.putString("pass", password);
-#endif
+  if (!board::concurrentRadios)
+    prefs.putBool("preferBLE", false);
   return true;
 }
-bool beginLinks() {
-  prefs.begin("orc-buddy", false);
-  trust::begin(prefs);
+static bool startBluetooth() {
   queue = xQueueCreate(queueDepth, sizeof(Packet));
   if (!queue)
     return false;
@@ -333,26 +310,57 @@ bool beginLinks() {
   auto *ad = NimBLEDevice::getAdvertising();
   ad->addServiceUUID(serviceId);
   ad->setScanResponse(true);
-  ad->start();
-#ifdef BUDDY_WIFI
+  return ad->start();
+}
+
+bool bluetoothActive() { return queue != nullptr; }
+bool networkSaved() { return configured; }
+bool switchRadio() {
+  if (board::concurrentRadios || !configured || pairingOpen() ||
+      !prefs.putBool("preferBLE", !bluetoothActive()))
+    return false;
+  ESP.restart();
+  return true;
+}
+
+bool beginLinks() {
+#ifdef BUDDY_BENCH
+  // Isolate test keys, network configuration and radio preference.
+  if (!prefs.begin("orc-bench", false))
+#else
+  if (!prefs.begin("orc-buddy", false))
+#endif
+    return false;
+  trust::begin(prefs);
   String name = prefs.getString("ssid", "");
   String password = prefs.getString("pass", "");
   String record = prefs.getString("network", "");
   if (record.length()) {
     StaticJsonDocument<1024> network;
     if (deserializeJson(network, record))
-      return true;
+      return startBluetooth();
     name = network["ssid"].as<String>();
     password = network["pass"].as<String>();
   }
-  if (name.length()) {
+  configured = name.length() > 0;
+  bool useWifi = configured && (board::concurrentRadios ||
+                                !prefs.getBool("preferBLE", false));
+  if (!useWifi || board::concurrentRadios) {
+    if (!startBluetooth())
+      return false;
+  }
+#ifdef BUDDY_CYD
+  else if (esp_bt_controller_mem_release(ESP_BT_MODE_BTDM) != ESP_OK)
+    return false;
+#endif
+  if (useWifi) {
     WiFi.persistent(false);
-    WiFi.mode(WIFI_STA);
+    if (!WiFi.mode(WIFI_STA))
+      return false;
     WiFi.setAutoReconnect(true);
     WiFi.begin(name.c_str(), password.c_str());
     server.begin();
   }
-#endif
   return true;
 }
 void reply(Link link, const String &line) {
@@ -368,11 +376,21 @@ void reply(Link link, const String &line) {
     Serial.flush();
   } else if (link == BLE)
     ble.send(line, link);
-#ifdef BUDDY_WIFI
   else
     wifi.send(line, link);
-#endif
 }
+#ifdef BUDDY_BENCH
+static WiFiClient localPeer;
+void benchTcp(const char *wire) {
+  if (bluetoothActive() || !configured)
+    return;
+  if (!localPeer.connected()) {
+    bool ok = localPeer.connect(IPAddress(127, 0, 0, 1), 7718, 1000);
+    Serial.println(ok ? "LOOP" : "FAIL");
+  } else if (*wire)
+    localPeer.println(wire);
+}
+#endif
 void pollLinks() {
 #ifdef BOARD_HAS_PSRAM
   for (int i = 0; i < 4096 && Serial.available(); i++) {
@@ -382,33 +400,43 @@ void pollLinks() {
     }
   }
 #else
-  pollUsb();
+#ifdef BUDDY_BENCH
+  if (localPeer.connected() && Serial.peek() == '@') {
+    Serial.read();
+    String wire = Serial.readStringUntil('\n');
+    localPeer.println(wire);
+    Serial.println("SENT");
+  } else
+#endif
+    pollUsb();
 #endif
   if (windowEnd && (int32_t(windowEnd - millis()) <= 0 ||
                     (comparing && pairGeneration != generation.load())))
     decidePairing(false);
   if (ble.epoch != generation.load() && ble.slot >= 0) {
     linkEnded(BLE);
-    bool release = owner == ble.slot;
-#ifdef BUDDY_WIFI
-    release = release && wifi.slot != owner;
-#endif
-    if (release)
+    if (owner == ble.slot && wifi.slot != owner)
       owner = -1;
     ble.reset("");
   }
-#ifdef BUDDY_WIFI
-  if (wifi.slot >= 0 &&
-      (WiFi.status() != WL_CONNECTED || !client.connected())) {
+  bool networkReady = WiFi.status() == WL_CONNECTED;
+#ifdef BUDDY_BENCH
+  if (localPeer.connected()) {
+    networkReady = true;
+    while (localPeer.available())
+      Serial.write(localPeer.read());
+  }
+#endif
+  if (wifi.slot >= 0 && (!networkReady || !client.connected())) {
     linkEnded(WIFI);
     if (owner == wifi.slot && ble.slot != owner)
       owner = -1;
     client.stop();
     wifi.reset("");
   }
-#endif
   Packet p;
-  for (int i = 0; i < 16 && xQueueReceive(queue, &p, 0) == pdTRUE; i++) {
+  for (int i = 0; queue && i < 16 && xQueueReceive(queue, &p, 0) == pdTRUE;
+       i++) {
     if (p.generation != generation.load())
       continue;
     if (!p.size) {
@@ -421,8 +449,7 @@ void pollLinks() {
     for (int j = 0; j < p.size; j++)
       ble.feed(p.bytes[j], BLE);
   }
-#ifdef BUDDY_WIFI
-  if (WiFi.status() != WL_CONNECTED)
+  if (!networkReady)
     return;
   if (!client.connected()) {
     client = server.available();
@@ -438,20 +465,19 @@ void pollLinks() {
   }
   for (int i = 0; i < 4096 && client.available(); i++)
     wifi.feed(client.read(), WIFI);
-#endif
 }
 
 int connectedComputer() { return millis() - lastActivity < 30000 ? owner : -1; }
 bool pairingOpen() { return windowEnd && int32_t(windowEnd - millis()) > 0; }
 void openPairing() {
+  if (!bluetoothActive())
+    return;
   trust::cancel();
   comparing = false;
   owner = -1;
   windowEnd = millis() + 90000;
-#ifdef BUDDY_WIFI
   if (client.connected())
     client.stop();
-#endif
   auto *server = NimBLEDevice::getServer();
   for (auto id : server->getPeerDevices())
     server->disconnect(id);
@@ -471,13 +497,11 @@ bool revokeComputer(int index) {
     return false;
   if (owner == index)
     owner = -1;
-#ifdef BUDDY_WIFI
   if (wifi.slot == index) {
     client.stop();
     wifi.reset("");
   }
-#endif
-  if (ble.slot == index) {
+  if (bluetoothActive() && ble.slot == index) {
     ble.reset("");
     auto *server = NimBLEDevice::getServer();
     for (auto id : server->getPeerDevices())

@@ -9,10 +9,10 @@ All three profiles share the same Home, Inbox, Feed and confirmation screens. Ch
 | Board | PlatformIO environment | Connection | Display defaults |
 | --- | --- | --- | --- |
 | Freenove FNK0104B, ESP32-S3 | `fnk0104b` | USB, Bluetooth or Wi-Fi | 100% brightness, inversion on |
-| 2.8-inch ESP32 CYD, ILI9341 | `cyd` | USB or Bluetooth | 60% brightness, inversion on |
-| 2.8-inch ESP32 CYD, ST7789 (often dual USB) | `cyd-st7789` | USB or Bluetooth | 60% brightness, inversion off |
+| 2.8-inch ESP32 CYD, ILI9341 | `cyd` | USB + Bluetooth or Wi-Fi | 60% brightness, inversion on |
+| 2.8-inch ESP32 CYD, ST7789 (often dual USB) | `cyd-st7789` | USB + Bluetooth or Wi-Fi | 60% brightness, inversion off |
 
-The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch. Freenove has capacitive touch, sound, battery readings and Wi-Fi. All three profiles support [Bluetooth Low Energy (BLE) pairing](#trust-a-computer-over-bluetooth) and automatic Bluetooth startup on Windows.
+The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch. All boards support USB, Bluetooth, Wi-Fi and the same sound controls. CYD uses one radio at a time. Freenove has capacitive touch, battery readings and concurrent radios. All three profiles support [Bluetooth Low Energy (BLE) pairing](#trust-a-computer-over-bluetooth) and automatic Bluetooth startup on Windows.
 
 1. Get the [source checkout](#build-firmware-from-source) and [flash the matching firmware](docs/firmware.md). The Freenove release bundle is for `fnk0104b` only.
 2. Run `bun install --frozen-lockfile`, then `bun run buddy --list-ports` to find the board.
@@ -32,7 +32,7 @@ Connect Buddy by USB and run `bun run buddy --list-ports`. Replace `COM3` with t
 bun run buddy --device COM3
 ```
 
-The display shows live session counts, active work, daily token usage and alerts. Tap **Inbox** to review an item. Tap **Feed** to review notifications and mark one read. The badge shows the total unread count. Buddy puts unread items first within the latest 50 notifications. On Freenove, Buddy starts muted. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
+The display shows live session counts, active work, daily token usage and alerts. Tap **Inbox** to review an item. Tap **Feed** to review notifications and mark one read. The badge shows the total unread count. Buddy puts unread items first within the latest 50 notifications. Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. Firmware can detect the audio driver but cannot tell if a speaker is attached. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
 
 ## Device settings
 
@@ -89,13 +89,15 @@ The adapter keeps one device key per user in `~/.orc/buddy.key`. Keep it private
 
 Run `python radio.py --pair COM3` with the serial bridge stopped. This replaces **all** trusted computers with the USB computer, clears Wi-Fi settings and restarts Buddy. Anyone with physical USB access can do this.
 
-### Connect over Wi-Fi (Freenove only)
+### Connect over Wi-Fi
 
 For a paired Buddy, stop the bridge and run `python radio.py --ble --setup-wifi` to configure Wi-Fi over encrypted Bluetooth. To configure it during USB pairing, use `python radio.py --pair COM3 --setup-wifi` and enter a 2.4 GHz network and password at the prompts. The board shows its address when offline. Run `python radio.py --wifi <device-ip>`. The computer connects to TCP port 7718 on the board. Use a trusted network. USB recovery without `--setup-wifi` clears the saved network and all previous pairings. The pairing key and Wi-Fi settings are stored in device flash without hardware-backed encryption.
 
+On **CYD**, saving a network restarts Buddy in Wi-Fi mode. Read its IP on Home and run `python radio.py --wifi <device-ip>`. To switch back, tap **ORC → Pairing → Use BLE** even if the network is unavailable. To use the saved network again, tap **ORC → Pairing → Use Wi-Fi**. Switching restarts the board and keeps trusted computers. USB works in either mode. To change the password, switch back to BLE and repeat setup.
+
 ### Run the bridge
 
-On Freenove, for automatic recovery on a trusted network, run `python radio.py --ble --fallback-wifi <device-ip>`. The bridge starts on Bluetooth. After a disconnect or timeout it tries the other link, authenticates again and stays on the working link. It never retries a tap across connections. Check ORC before repeating an interrupted decision. Bluetooth discovery and timeouts can take tens of seconds. Use Wi-Fi directly if Bluetooth is unreliable.
+For automatic recovery on a trusted network with Freenove, run `python radio.py --ble --fallback-wifi <device-ip>`. The bridge starts on Bluetooth. After a disconnect or timeout it tries the other link, authenticates again and stays on the working link. It never retries a tap across connections. Check ORC before repeating an interrupted decision. Bluetooth discovery and timeouts can take tens of seconds. Use Wi-Fi directly if Bluetooth is unreliable.
 
 Use one bridge at a time. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
 
@@ -115,7 +117,7 @@ Windows checks every minute and starts the worker if it has stopped. Duplicate s
 
 ### Change device settings
 
-To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--brightness 75` (1–100), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Battery percentage is a voltage-based estimate and may read high on USB power.
+To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--brightness 75` (1–100), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Only Freenove measures battery voltage. Its battery percentage is a voltage-based estimate and may read high on USB power.
 
 ## Verify a build
 

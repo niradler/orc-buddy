@@ -19,19 +19,21 @@ bool beginFrames() {
 namespace {
 size_t fragmentBytes;
 uint32_t lastFragment;
+Link fragmentLink;
 } // namespace
 
 void clearFragments() { fragmentBytes = 0; }
 
 // Session authenticates and orders each piece before it reaches this buffer.
 // A new start or ordinary JSON abandons any incomplete snapshot.
-void receiveBleFrame(const uint8_t *data, size_t size) {
+void receiveRadioFrame(const uint8_t *data, size_t size, Link link) {
   if (!size)
     return;
   const bool start = data[0] == 1, middle = data[0] == 2, last = data[0] == 3;
   if (!middle && !last)
     clearFragments();
-  else if (!fragmentBytes || millis() - lastFragment > 5000) {
+  else if (!fragmentBytes || link != fragmentLink ||
+           millis() - lastFragment > 5000) {
     clearFragments();
     return;
   }
@@ -49,12 +51,16 @@ void receiveBleFrame(const uint8_t *data, size_t size) {
   memcpy(writing + fragmentBytes, data, size);
   fragmentBytes += size;
   if (start || middle) {
+    fragmentLink = link;
     lastFragment = millis();
+    if (link == BLE && fragmentBytes % (8 * bleChunk) == 0)
+      reply(link, String("{\"ack\":\"progress\",\"bytes\":") +
+                      String(fragmentBytes) + "}");
     return;
   }
   writing[fragmentBytes] = 0;
   clearFragments();
-  if (receiveBufferedLine(writing, BLE))
+  if (receiveBufferedLine(writing, link))
     std::swap(writing, visible);
 }
 

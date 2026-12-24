@@ -327,13 +327,18 @@ void home() {
       box(182, 48, 128, 117, panel);
       text("Start the", 246, 72, dim);
       text("ORC bridge", 246, 94, mint);
-      text(board::wifi ? "USB / BLE / WiFi" : "USB / BLE", 246, 132, white);
+      text(board::concurrentRadios ? "USB / BLE / WiFi"
+           : bluetoothActive()     ? "USB / BLE"
+                                   : "USB / WiFi",
+           246, 132, white);
       String ip = stationAddress();
       text(ip.length() ? ip : "Waiting for live data", 160, 210, dim);
       return;
     }
     text("Start the ORC bridge", 120, 213);
-    text(board::wifi ? "USB   /   Bluetooth   /   WiFi" : "USB   /   Bluetooth",
+    text(board::concurrentRadios ? "USB   /   Bluetooth   /   WiFi"
+         : bluetoothActive()     ? "USB   /   Bluetooth"
+                                 : "USB   /   WiFi",
          120, 236, dim);
     String ip = stationAddress();
     text(ip.length() ? ip : "Waiting for live data", 120, 280, dim);
@@ -489,8 +494,13 @@ void clearFeed() {
 }
 void drawTrust() {
   int half = layout.half(), w = layout.width(), y = layout.nav();
-  text(trustPage == List ? "ORC  /  BLUETOOTH" : "ORC", 12, 17, mint, 2,
+  text(trustPage == List ? "ORC  /  PAIRING" : "ORC", 12, 17, mint, 2,
        ML_DATUM);
+  if (trustPage == List && !board::concurrentRadios && bluetoothActive() &&
+      networkSaved()) {
+    box(w - 104, 2, 94, 29, blue, 6);
+    text("Use Wi-Fi", w - 57, 17, white);
+  }
   if (trustPage == List) {
     text("Trusted computers", half, 46, white, 4);
     int step = layout.wide ? 30 : 44;
@@ -506,8 +516,11 @@ void drawTrust() {
         text("Available", 20, top + step / 2 - 2, dim, bodyFont, ML_DATUM);
     }
     button("Back", 10, y, half - 13);
-    button(trust::freeSlot() < 0 ? "Full" : "Add PC", half + 3, y, half - 13,
-           trust::freeSlot() < 0 ? panel : mint);
+    button(!bluetoothActive()      ? "Use BLE"
+           : trust::freeSlot() < 0 ? "Full"
+                                   : "Add PC",
+           half + 3, y, half - 13,
+           bluetoothActive() && trust::freeSlot() < 0 ? panel : mint);
     return;
   }
   int mid = y / 2 + 8;
@@ -543,6 +556,13 @@ void drawTrust() {
 }
 void trustTap(int x, int y, uint32_t duration) {
   int half = layout.half(), nav = layout.nav();
+  if (trustPage == List && !board::concurrentRadios && bluetoothActive() &&
+      networkSaved() && x >= layout.width() - 104 && x < layout.width() - 10 &&
+      y >= 2 && y < 31) {
+    if (!switchRadio())
+      message("Switch failed");
+    return;
+  }
   if (trustPage == List && y >= 65 && y < nav) {
     int step = layout.wide ? 30 : 44;
     int i = (y - 65) / step;
@@ -559,6 +579,8 @@ void trustTap(int x, int y, uint32_t duration) {
     if (x < half - 3) {
       trustScreen(Closed);
       menuOpen = true;
+    } else if (x >= half + 3 && !bluetoothActive()) {
+      switchRadio();
     } else if (x >= half + 3 && trust::freeSlot() >= 0) {
       openPairing();
       clearFeed();
@@ -948,7 +970,7 @@ static void handleMessage(Link link) {
     return;
   }
   if (d["cmd"] == "status") {
-    StaticJsonDocument<768> s;
+    StaticJsonDocument<1024> s;
     s["ack"] = "status";
     if (link == USB && d["probe"].is<uint32_t>())
       s["probe"] = d["probe"].as<uint32_t>();
@@ -956,7 +978,10 @@ static void handleMessage(Link link) {
     s["board"] = board::name;
     s["inverted"] = inverted;
     s["wireless"] = true;
-    s["wifi"] = board::wifi;
+    s["wifi"] = true;
+    s["ble_active"] = bluetoothActive();
+    s["wifi_saved"] = networkSaved();
+    s["concurrent_radios"] = board::concurrentRadios;
 #ifndef BOARD_HAS_PSRAM
     s["ble_chunk"] = bleChunk;
 #endif
@@ -1010,6 +1035,11 @@ static void handleMessage(Link link) {
     return;
   }
 #ifdef BUDDY_BENCH
+  if (link == USB && d["cmd"] == "bench_tcp") {
+    extern void benchTcp(const char *);
+    benchTcp(d["data"] | "");
+    return;
+  }
   if (link == USB && d["cmd"] == "compare_code") {
     Serial.println(trustPage == Compare && d["code"] == trust::code()
                        ? "MATCH"
@@ -1080,30 +1110,61 @@ static void handleMessage(Link link) {
     message(d["ok"] ? "Saved in ORC" : "Check ORC");
     return;
   }
-  if (d["v"] != 1 || !d["sessions"].is<JsonObjectConst>() ||
-      !d["needs_you"].is<JsonArrayConst>() ||
-      !d["recent"].is<JsonArrayConst>() || !d["mood"].is<const char *>())
-    return;
+}
+
+// Compare only the item under review. A compact board can now reuse the
+// snapshot document once a complete replacement has arrived in the other
+// buffer.
+static String reviewedItem(JsonObjectConst snapshot) {
+  String value;
+  if (page != Activity && page != Inbox && page != Confirm)
+    return value;
+  auto row = page == Activity ? snapshot["recent"][notice]
+                              : snapshot["needs_you"][item];
+  size_t length = measureJson(row);
+  if (!value.reserve(length) || serializeJson(row, value) != length)
+    return "";
+
+  return value;
+}
+
+template <typename Input> static bool receiveMessage(Input line, Link link) {
+  const auto depth = DeserializationOption::NestingLimit(8);
+  StaticJsonDocument<64> filter, header;
+  filter["v"] = true;
+  // Inspect read-only input first. Zero-copy parsing changes its string bytes.
+  if (deserializeJson(header, static_cast<const char *>(line),
+                      DeserializationOption::Filter(filter), depth))
+    return false;
+  if (header["v"] != 1) {
+    if (!deserializeJson(*incoming, line, depth))
+      handleMessage(link);
+    return false;
+  }
   bool changed = !connected || active != link;
-  bool alert =
-      d["mood"] == "attention" && (changed || (*state)["mood"] != "attention");
+  bool wasAlert = connected && (*state)["mood"] == "attention";
+  String oldValue = reviewedItem(state->as<JsonObjectConst>());
+  // Fail closed if a complete but malformed snapshot replaces the old view.
+  auto error = deserializeJson(*state, line, depth);
+  auto d = state->as<JsonObjectConst>();
+  if (error || d["v"] != 1 || !d["sessions"].is<JsonObjectConst>() ||
+      !d["needs_you"].is<JsonArrayConst>() ||
+      !d["recent"].is<JsonArrayConst>() || !d["mood"].is<const char *>() ||
+      d.containsKey("cmd") || d.containsKey("ack")) {
+    clearFeed();
+    restartReview();
+    down = false;
+    return false;
+  }
+  bool alert = d["mood"] == "attention" && (changed || !wasAlert);
   if (page == Inbox || page == Confirm || page == Activity) {
-    String oldValue, newValue;
-    if (page == Activity) {
-      serializeJson(news()[notice], oldValue);
-      serializeJson(d["recent"][notice], newValue);
-    } else {
-      serializeJson(tasks()[item], oldValue);
-      serializeJson(d["needs_you"][item], newValue);
-    }
-    if (changed || oldValue != newValue) {
+    if (changed || oldValue.isEmpty() || oldValue != reviewedItem(d)) {
       page = Home;
       restartReview();
       down = false;
       message("Queue updated");
     }
   }
-  std::swap(state, incoming);
   for (auto &entry : submitted) {
     if (entry.isEmpty())
       continue;
@@ -1126,17 +1187,14 @@ static void handleMessage(Link link) {
   if (alert && !muted)
     sound::chime();
   reply(link, "{\"ack\":\"snapshot\",\"ok\":true}");
+  return true;
 }
 void receiveLine(const String &line, Link link) {
-  if (!deserializeJson(*incoming, line, DeserializationOption::NestingLimit(8)))
-    handleMessage(link);
+  receiveMessage(line.c_str(), link);
 }
 
 bool receiveBufferedLine(char *line, Link link) {
-  auto *prior = state;
-  if (!deserializeJson(*incoming, line, DeserializationOption::NestingLimit(8)))
-    handleMessage(link);
-  return prior != state;
+  return receiveMessage(line, link);
 }
 
 void setup() {
@@ -1156,13 +1214,15 @@ void setup() {
   bool linksReady = beginLinks() && beginFrames();
 #endif
   state = new DynamicJsonDocument(board::jsonCapacity);
-  incoming = new DynamicJsonDocument(board::jsonCapacity);
+  incoming = new DynamicJsonDocument(1024);
   bool displayReady =
       state->capacity() && incoming->capacity() && beginDisplay();
 #ifdef BOARD_HAS_PSRAM
   bool linksReady = displayReady && beginLinks();
 #endif
   if (!linksReady || !displayReady) {
+    if (!board::concurrentRadios && !bluetoothActive() && networkSaved())
+      switchRadio();
     lcd.fillScreen(TFT_BLACK);
     lcd.drawString("Insufficient memory", 15, 120, 2);
     digitalWrite(TFT_BL, HIGH);

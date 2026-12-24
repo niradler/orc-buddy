@@ -1,26 +1,37 @@
 #pragma once
 #include "board.h"
 #include <Arduino.h>
-#ifndef BUDDY_ES8311
-namespace sound {
-constexpr bool ready = false;
-constexpr int volume = 0;
-inline bool begin() { return false; }
-inline bool setVolume(int) { return false; }
-inline bool chime() { return false; }
-} // namespace sound
-#else
+#if defined(BUDDY_DAC_SPEAKER)
+#include <driver/dac.h>
+#elif defined(BUDDY_ES8311)
 #include <Wire.h>
 #include <driver/i2s.h>
+#endif
 
 namespace sound {
+static bool ready;
+static int volume = 50;
+#ifdef BUDDY_DAC_SPEAKER
+// The CYD routes DAC2 (GPIO26) through the onboard amplifier to P4.
+// Leave DAC1 alone: GPIO25 clocks the touch controller.
+constexpr auto speaker = DAC_CHANNEL_2;
+inline bool begin() {
+  ready = dac_output_enable(speaker) == ESP_OK &&
+          dac_output_voltage(speaker, 128) == ESP_OK;
+  return ready;
+}
+inline bool setVolume(int level) {
+  if (!ready || level < 0 || level > 100)
+    return false;
+  volume = level;
+  return true;
+}
+#else
 constexpr int amplifierPin = 1;
 inline void enableAmplifier(bool enabled) {
   // Freenove FNK0104B AP_ENABLE is active low.
   digitalWrite(amplifierPin, enabled ? LOW : HIGH);
 }
-static bool ready;
-static int volume = 50;
 inline bool setVolume(int level) {
   if (!ready || level < 0 || level > 100)
     return false;
@@ -71,11 +82,14 @@ inline bool begin() {
   }
   return ready = true;
 }
+#endif
 inline bool chime() {
   if (!ready || !volume)
     return false;
+#ifndef BUDDY_DAC_SPEAKER
   enableAmplifier(true);
   delay(30);
+#endif
   for (int note : {660, 990}) {
     int16_t samples[128];
     for (int i = 0; i < 1600; i += 64) {
@@ -84,6 +98,19 @@ inline bool chime() {
         samples[2 * j] = samples[2 * j + 1] =
             int16_t(5000 * sin(2 * PI * note * t) * sin(10 * PI * t));
       }
+#ifdef BUDDY_DAC_SPEAKER
+      // Stream the same mono samples directly without a second DMA pool.
+      const uint32_t start = micros();
+      for (int j = 0; j < 64; ++j) {
+        const uint8_t value = 128 + int32_t(samples[2 * j]) * volume / 25600;
+        while (micros() - start < uint32_t(j) * 1000000 / 16000)
+          delayMicroseconds(1);
+        if (dac_output_voltage(speaker, value) != ESP_OK) {
+          dac_output_voltage(speaker, 128);
+          return false;
+        }
+      }
+#else
       size_t sent = 0;
       if (i2s_write(I2S_NUM_0, samples, sizeof(samples), &sent,
                     pdMS_TO_TICKS(30)) != ESP_OK ||
@@ -91,11 +118,15 @@ inline bool chime() {
         enableAmplifier(false);
         return false;
       }
+#endif
     }
   }
+#ifdef BUDDY_DAC_SPEAKER
+  return dac_output_voltage(speaker, 128) == ESP_OK;
+#else
   delay(55);
   enableAmplifier(false);
   return true;
+#endif
 }
 } // namespace sound
-#endif

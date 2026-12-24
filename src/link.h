@@ -12,9 +12,12 @@ constexpr size_t bleChunk = 1024;
 bool beginFrames();
 void pollUsb();
 void clearFragments();
-void receiveBleFrame(const uint8_t *data, size_t size);
+void receiveRadioFrame(const uint8_t *data, size_t size, Link link);
 #endif
 bool beginLinks();
+bool bluetoothActive();
+bool networkSaved();
+bool switchRadio();
 void pollLinks();
 void reply(Link link, const String &line);
 bool pairDevice(JsonObjectConst config);

@@ -161,6 +161,26 @@ class RadioTest(unittest.TestCase):
 
 
 class SchedulingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_forward_progress_extends_the_stall_timer(self):
+        box = Outbox()
+        box.put(b'{"sessions":{}}'.ljust(65536))
+        await box.get()
+        box.put(b'{"sessions":{},"t":2}')
+        box.deadline = asyncio.get_running_loop().time() + 0.05
+        pending = asyncio.create_task(box.get())
+        await asyncio.sleep(0)
+        box.progress(8192)
+        await asyncio.sleep(0.1)
+        self.assertFalse(pending.done())
+        for value in (0, 8192, 65536, True, "16384"):
+            with self.assertRaises(ConnectionError):
+                box.progress(value)
+        box.acknowledged()
+        self.assertEqual(await pending, b'{"sessions":{},"t":2}')
+        box.acknowledged()
+        with self.assertRaises(ConnectionError):
+            box.progress(8192)
+
     async def test_stalled_feed_keeps_only_latest_and_allows_actions(self):
         box = Outbox()
         box.put(b'{"sessions":{},"t":1}')

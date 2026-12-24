@@ -43,11 +43,14 @@ def exercise(port, board):
     )
     require(
         initial["wireless"]
-        and not initial["wifi"]
+        and initial["wifi"]
+        and initial["ble_active"]
+        and not initial["concurrent_radios"]
         and initial["ble_chunk"] == 1024
-        and not initial["audio"]
+        and initial["audio"]
+        and initial["muted"]
         and "battery_mv" not in initial,
-        "Expected USB and BLE CYD hardware",
+        "Expected CYD in Bluetooth mode",
     )
     for _ in range(5):
         for orientation in ["landscape", "portrait"]:

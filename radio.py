@@ -256,6 +256,18 @@ class Outbox:
         self.sent_at = None
         self.deadline = None
 
+    def progress(self, received):
+        # Only forward progress on the current frame extends the stall timer.
+        if (
+            self.deadline is None
+            or type(received) is not int
+            or not self.received < received < self.total
+        ):
+            raise ConnectionError("Unexpected snapshot progress")
+        self.received = received
+        self.deadline = asyncio.get_running_loop().time() + 18
+        self.ready.set()
+
     def acknowledged(self):
         self.sent_at = None
         self.deadline = None
@@ -283,6 +295,8 @@ class Outbox:
             line = self.replies.popleft()
         else:
             line, self.snapshot = self.snapshot, None
+            self.received = 0
+            self.total = len(line)
             self.sent_at = time.monotonic()
             self.deadline = asyncio.get_running_loop().time() + 18
         if not self.replies and (self.snapshot is None or self.deadline is not None):
@@ -333,9 +347,15 @@ async def relay(args):
             if response.get("ack") != command["cmd"] or response.get("ok") is not True:
                 raise RuntimeError("Buddy rejected " + command.get("field", "network"))
             if command["cmd"] == "network":
-                print(
-                    "Network saved. Buddy is restarting. Use --ble --check to get its IP."
-                )
+                if status.get("concurrent_radios") is False:
+                    print(
+                        "Restarting in Wi-Fi mode. Read the IP on Buddy and run "
+                        "radio.py --wifi <device-ip>. To return, tap ORC, Pairing, Use BLE."
+                    )
+                else:
+                    print(
+                        "Network saved. Buddy is restarting. Use --ble --check to get its IP."
+                    )
                 return
         if commands:
             await send(session.pack(b'{"cmd":"status"}'))
@@ -364,7 +384,11 @@ async def relay(args):
         async def upstream():
             while line := await asyncio.wait_for(reader.readline(), 35):
                 data = session.unpack(line)
-                if json.loads(data).get("ack") == "snapshot":
+                message = json.loads(data)
+                if message.get("ack") == "progress":
+                    outbox.progress(message.get("bytes"))
+                    continue
+                if message.get("ack") == "snapshot":
                     if getattr(args, "observe", None) and outbox.sent_at is not None:
                         args.observe(
                             "ack",
@@ -379,15 +403,12 @@ async def relay(args):
 
         outbox = Outbox()
 
-        async def send_line(line):
-            for part in frame_parts(line, status.get("ble_chunk")):
-                await send(session.pack(part))
-
         async def writer():
             while True:
                 # Allocate the authenticated sequence number only after scheduling.
                 line = await outbox.get()
-                await asyncio.wait_for(send_line(line), 18)
+                for part in frame_parts(line, status.get("ble_chunk")):
+                    await asyncio.wait_for(send(session.pack(part)), 18)
 
         async def downstream():
             while line := await proc.stdout.readline():

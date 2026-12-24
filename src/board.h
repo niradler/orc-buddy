@@ -6,7 +6,6 @@ constexpr int SCREEN_H = TFT_HEIGHT;
 static_assert(SCREEN_W == 240 && SCREEN_H == 320, "Unsupported Buddy layout");
 
 #if defined(BUDDY_FNK0104B)
-#define BUDDY_WIFI
 #define BUDDY_ES8311
 #define BUDDY_BATTERY
 constexpr int DEFAULT_BRIGHTNESS = 100;
@@ -16,6 +15,7 @@ constexpr int PIN_TOUCH_SCL = 15;
 constexpr int PIN_TOUCH_RST = 18;
 constexpr int PIN_TOUCH_INT = 17;
 #elif defined(BUDDY_CYD)
+#define BUDDY_DAC_SPEAKER
 constexpr int DEFAULT_BRIGHTNESS = 60;
 constexpr int PIN_TOUCH_CLK = 25;
 constexpr int PIN_TOUCH_MISO = 39;
@@ -29,12 +29,6 @@ constexpr int PIN_TOUCH_INT = 36;
 namespace board {
 constexpr int defaultBrightness = DEFAULT_BRIGHTNESS;
 constexpr const char *name = BUDDY_BOARD;
-#ifdef BUDDY_WIFI
-constexpr bool wifi = true;
-#else
-constexpr bool wifi = false;
-#endif
-
 #ifdef TFT_INVERSION_ON
 constexpr bool defaultInverted = true;
 #else
@@ -42,11 +36,13 @@ constexpr bool defaultInverted = false;
 #endif
 
 #ifdef BOARD_HAS_PSRAM
+constexpr bool concurrentRadios = true;
 constexpr int colorDepth = 16;
 constexpr int displayStrips = 1;
 constexpr int serialTxBytes = 4096;
 constexpr int jsonCapacity = 131072;
 #else
+constexpr bool concurrentRadios = false;
 constexpr int colorDepth = 4;
 constexpr int displayStrips = 4;
 constexpr int serialTxBytes = 512;

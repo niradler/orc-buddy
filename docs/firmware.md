@@ -7,10 +7,12 @@ All profiles use a 240×320 panel. Check the actual controller and wiring. USB c
 | PlatformIO environment | Hardware | Touch | Links | Default colors and backlight |
 | --- | --- | --- | --- | --- |
 | `fnk0104b` | Freenove FNK0104B, ESP32-S3, 16 MB flash, 8 MB octal PSRAM, ILI9341 | FT6336U | USB, BLE, Wi-Fi | Inversion on, 100% |
-| `cyd` | ESP32-2432S028R, classic ESP32, 4 MB flash, ILI9341 | XPT2046 | USB, BLE | Inversion on, 60% |
-| `cyd-st7789` | Classic 4 MB CYD with ST7789, often dual USB | XPT2046 | USB, BLE | Inversion off, 60% |
+| `cyd` | ESP32-2432S028R, classic ESP32, 4 MB flash, ILI9341 | XPT2046 | USB + BLE or Wi-Fi | Inversion on, 60% |
+| `cyd-st7789` | Classic 4 MB CYD with ST7789, often dual USB | XPT2046 | USB + BLE or Wi-Fi | Inversion off, 60% |
 
-Only Freenove includes the ES8311 sound driver and battery readings. Both CYD builds draw a 16-color screen in four strips and parse USB and Bluetooth frames in place. This leaves room for a complete 64 KiB inbox without PSRAM. Tap **ORC** then **Pairing** to [trust a computer over Bluetooth](../README.md#trust-a-computer-over-bluetooth). Use a stylus or steady pressure on its resistive screen.
+Freenove uses the ES8311, supports both radios together and measures battery voltage through its onboard divider. The standard CYD routes DAC2 on GPIO26 to its amplified P4 speaker connector. It has no dedicated battery sensing circuit. See the [CYD pinout](https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display/blob/main/PINS.md) and [schematic](https://www.ardboard.com/downloads/ESP32_2432S028R_Schematics.pdf).
+
+Both CYDs start with Bluetooth and switch to Wi-Fi after [network setup](../README.md#connect-over-wi-fi). Switching radios in **ORC → Pairing** restarts the board. USB stays available in either mode. Both CYD builds draw a 16-color screen in four strips and parse USB, Bluetooth and Wi-Fi frames in place. This leaves room for a complete 64 KiB inbox without PSRAM. Tap **ORC** then **Pairing** to [trust a computer over Bluetooth](../README.md#trust-a-computer-over-bluetooth). Use a stylus or steady pressure on its resistive screen.
 
 ## Build and flash from source
 
@@ -55,7 +57,7 @@ Wait for hash verification and restart. The display should show the disconnected
 
 ## Maintain the board profiles
 
-Keep shared flags and pinned dependencies in `[env]` in [platformio.ini](../platformio.ini). Extend `cyd_base` for a different controller on the same wiring. For a new hardware family, define the MCU, partitions, display pins, source filter and dependencies in its environment. Set capabilities, touch pins and brightness in [board.h](../src/board.h). All profiles use `link.cpp` and `trust.cpp`. Enable `BUDDY_WIFI` only for profiles with Wi-Fi support. Profiles without PSRAM also compile `usb.cpp` and share two bounded buffers between USB and BLE. One holds the visible snapshot while the next is assembled. PSRAM profiles copy strings into larger JSON documents. Size the sprite and JSON pools together, then check free and largest byte-addressable heap blocks during pairing and a full inbox transfer.
+Keep shared flags and pinned dependencies in `[env]` in [platformio.ini](../platformio.ini). Extend `cyd_base` for a different controller on the same wiring. For a new hardware family, define the MCU, partitions, display pins, source filter and dependencies in its environment. Set capabilities, touch pins and brightness in [board.h](../src/board.h). All profiles use `link.cpp` and `trust.cpp`. Set `board::concurrentRadios` according to the runtime RAM budget. The classic ESP32 releases Bluetooth controller memory for Wi-Fi until the next boot. Profiles without PSRAM also compile `usb.cpp` and share two bounded buffers across USB, BLE and Wi-Fi. One holds the visible snapshot while the next is assembled. A filtered read identifies each complete message before parsing it. Commands use a small document so a status poll cannot replace the visible inbox. The larger document is reserved for snapshots. PSRAM profiles copy snapshot strings into the document. Size the sprite and JSON pools together, then check free and largest byte-addressable heap blocks during pairing and a full inbox transfer.
 
 Each touch driver returns portrait pixels through [touch.h](../src/touch.h). Keep rotation, drawing, request review and actions shared. New resolutions require layout and hit-test work. The sprite reuses its allocation across rotations, so recheck geometry and LCD readback when upgrading TFT_eSPI.
 

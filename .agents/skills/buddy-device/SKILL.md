@@ -30,6 +30,6 @@ On an offline CYD bench build, run `python .agents/skills/buddy-device/scripts/e
 
 ## Radio and power
 
-- One bridge at a time. Prove USB and BLE separately on each profile, plus Wi-Fi on Freenove, with changing counts and a confirmed action. On CYD, verify a 64 KiB BLE snapshot, orphan fragment rejection and recovery over USB. On Freenove, unplug USB for battery proof. Test reconnect after interruption. Distinguish feed latency from tap-to-confirm time and voltage estimates from endurance.
+- One bridge at a time. Prove USB, BLE and Wi-Fi separately on each profile with changing counts and a confirmed action. On CYD, verify a 64 KiB snapshot, orphan fragment rejection, USB recovery and switching back to BLE when Wi-Fi is unreachable. Bench builds use a separate namespace for trust and Wi-Fi. On Freenove, unplug USB for battery proof. Test reconnect after interruption. Distinguish feed latency from tap-to-confirm time and voltage estimates from endurance.
 - Compare all six digits. Test denial, timeout, short hold, reconnect and revocation with a disposable identity. Preserve original access. USB recovery replaces all keys and Wi-Fi. Use a fresh GCM context for each candidate key. Never log pairing data.
-- On Freenove, start muted. GPIO 1 amplifier enable is active low. Test sound only when requested. Confirm on the speaker separately from PC audio. Restore mute.
+- Start muted. Freenove GPIO 1 amplifier enable is active low. CYD uses GPIO26 DAC2 and the P4 speaker connector. Leave GPIO25 for touch. Test sound only when requested. Confirm on the speaker separately from PC audio. Restore mute.
