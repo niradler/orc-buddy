@@ -5,7 +5,9 @@ enum Link { USB, BLE, WIFI };
 const char *linkName(Link link);
 void receiveLine(const String &line, Link link);
 void linkEnded(Link link);
-void beginLinks();
+// Returns true only if the parser retained the input as the new snapshot.
+bool receiveUsbLine(char *line);
+bool beginLinks();
 void pollLinks();
 void reply(Link link, const String &line);
 bool pairDevice(JsonObjectConst config);

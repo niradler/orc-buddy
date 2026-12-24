@@ -10,7 +10,20 @@
 
 namespace {
 TFT_eSPI lcd;
-TFT_eSprite canvas(&lcd);
+// TFT_eSPI only supports native sprite rotation at 1 bpp. Reuse the same
+// allocation for the two equal-area layouts to avoid heap fragmentation.
+class DisplayCanvas : public TFT_eSprite {
+public:
+  using TFT_eSprite::TFT_eSprite;
+  void reshape(bool wide) {
+    _iwidth = _dwidth = _bitwidth = wide ? SCREEN_H : SCREEN_W;
+    _iheight = _dheight = wide ? SCREEN_W : SCREEN_H;
+    setViewport(0, 0, _dwidth, _dheight);
+    setPivot(_dwidth / 2, _dheight / 2);
+    setScrollRect(0, 0, _dwidth, _dheight);
+  }
+};
+DisplayCanvas canvas(&lcd);
 DynamicJsonDocument *state, *incoming;
 Link active = USB;
 enum Screen { Home, Inbox, Activity, Confirm };
@@ -40,11 +53,43 @@ struct Layout {
     }
   }
 } layout{false};
-bool orient(bool wide) {
+// The small sprite stores palette indices. Full-color targets draw RGB565
+// directly.
+constexpr uint16_t palette[] = {0x0863, 0x1106, 0xc65b, 0xffff, 0x4f79, 0x655f,
+                                0xfe0a, 0xfb70, 0x0063, 0x1148, 0x84b6, 0x21cc,
+                                0x3aaf, 0x222a, 0x426a, 0x0000};
+constexpr uint16_t colorAt(int index) {
+  return board::colorDepth == 4 ? index : palette[index];
+}
+constexpr uint16_t bg = colorAt(0), panel = colorAt(1), dim = colorAt(2),
+                   white = colorAt(3), mint = colorAt(4), blue = colorAt(5),
+                   amber = colorAt(6), red = colorAt(7), ink = colorAt(8),
+                   shadow = colorAt(9), rim = colorAt(10), visor = colorAt(11),
+                   reflection = colorAt(12), wideDivider = colorAt(13),
+                   divider = colorAt(14), glow = 15;
+uint16_t shadeOf(uint16_t accent, int alpha) {
+  if (board::colorDepth != 4)
+    return canvas.alphaBlend(alpha, accent, bg);
+  if (alpha < 16)
+    return bg;
+  if (alpha < 48)
+    return panel;
+  return alpha < 85 ? glow : accent;
+}
+void orient(bool wide) {
   layout.wide = wide;
   lcd.setRotation(wide ? 1 : 0);
-  canvas.deleteSprite();
-  return canvas.createSprite(layout.width(), layout.height()) != nullptr;
+  canvas.reshape(wide);
+}
+
+bool beginDisplay() {
+  canvas.setColorDepth(board::colorDepth);
+  if (!canvas.createSprite(SCREEN_W, SCREEN_H))
+    return false;
+  if (board::colorDepth == 4)
+    canvas.createPalette(palette);
+  orient(displayPrefs.getBool("wide", false));
+  return true;
 }
 int item = 0, choice = 0, notice = 0;
 uint32_t received, drawn, pressed, toastAt, lastTap;
@@ -65,9 +110,6 @@ bool submittedAlready(const String &id) {
   return false;
 }
 int16_t startX, startY;
-constexpr uint16_t bg = 0x0863, panel = 0x1106, dim = 0xc65b, white = 0xffff,
-                   mint = 0x4f79, blue = 0x655f, amber = 0xfe0a, red = 0xfb70,
-                   ink = 0x0063;
 JsonArray tasks() { return (*state)["needs_you"].as<JsonArray>(); }
 JsonArray news() { return (*state)["recent"].as<JsonArray>(); }
 // The 16px bitmap face has one-pixel stems. Reserve the second stroke
@@ -170,7 +212,19 @@ void sparkle(int x, int y, int size, uint16_t color) {
     canvas.drawFastHLine(x - w, y + i, w * 2 + 1, color);
   }
 }
+// TFT_eSPI anti-aliasing mixes RGB values, which are invalid palette indices.
+void stroke(int x, int y, int endX, int endY, int width, uint16_t color) {
+  if (board::colorDepth != 4) {
+    canvas.drawWideLine(x, y, endX, endY, width, color);
+    return;
+  }
+  for (int i = -width / 2; i < width / 2; ++i)
+    canvas.drawLine(x + i, y, endX + i, endY, color);
+}
 void face(String mood, uint16_t accent) {
+  if (board::colorDepth == 4)
+    canvas.setPaletteColor(glow,
+                           canvas.alphaBlend(62, palette[accent], palette[bg]));
   const int cx = layout.wide ? 90 : 120;
   const int orbit = layout.wide ? 79 : 97;
   float t = millis() / 560.f;
@@ -179,12 +233,11 @@ void face(String mood, uint16_t accent) {
   bool blink = (millis() % 3600) < 145;
   for (int r = 61; r > 28; r -= 2)
     canvas.fillEllipse(cx, 96, orbit - 55 + r, r,
-                       canvas.alphaBlend((61 - r) * 2, accent, bg));
+                       shadeOf(accent, (61 - r) * 2));
   for (int i = 0; i < 36; i++) {
     float a = i * PI / 18;
     int radius = i % 3 ? 2 : 4;
-    uint16_t shade =
-        canvas.alphaBlend(45 + int(40 * (1 + cos(a * 2 - t))), accent, bg);
+    uint16_t shade = shadeOf(accent, 45 + int(40 * (1 + cos(a * 2 - t))));
     canvas.drawLine(cx + int(orbit * cos(a)), 96 + int(57 * sin(a)),
                     cx + int((orbit + radius) * cos(a)),
                     96 + int((57 + radius) * sin(a)), shade);
@@ -196,26 +249,26 @@ void face(String mood, uint16_t accent) {
   }
   sparkle(cx - orbit + 8, y - 30, 4 + int(2 * cos(t)), accent);
   sparkle(cx + orbit - 10, y + 22, 5, white);
-  canvas.fillEllipse(cx, 150, 40 + int(4 * sin(t)), 4, 0x1148);
-  canvas.drawWideLine(cx, y - 34, cx + 8, y - 49, 4, dim);
+  canvas.fillEllipse(cx, 150, 40 + int(4 * sin(t)), 4, shadow);
+  stroke(cx, y - 34, cx + 8, y - 49, 4, dim);
   canvas.fillCircle(cx + 8, y - 49, 6, accent);
   canvas.fillCircle(cx + 6, y - 51, 2, white);
   box(cx - 68, y - 14, 136, 30, accent, 9);
-  box(cx - 60, y - 37, 120, 77, 0x84b6, 29);
+  box(cx - 60, y - 37, 120, 77, rim, 29);
   box(cx - 60, y - 39, 120, 74, white, 29);
-  box(cx - 52, y - 30, 104, 58, 0x21cc, 23);
+  box(cx - 52, y - 30, 104, 58, visor, 23);
   box(cx - 50, y - 28, 100, 54, ink, 22);
   for (int x : {cx - 21, cx + 21}) {
     if (blink || !connected)
       box(x - 9, y, 18, 4, accent, 2);
     else if (mood == "celebrate") {
-      canvas.drawWideLine(x - 8, y, x, y - 8, 4, accent);
-      canvas.drawWideLine(x, y - 8, x + 8, y, 4, accent);
+      stroke(x - 8, y, x, y - 8, 4, accent);
+      stroke(x, y - 8, x + 8, y, 4, accent);
     } else {
       box(x - 6 + look, y - 14, 13, 23, accent, 6);
       canvas.fillCircle(x - 2 + look, y - 9, 2, white);
     }
-    canvas.drawFastHLine(x - 7, y + 13, 14, 0x3aaf);
+    canvas.drawFastHLine(x - 7, y + 13, 14, reflection);
   }
   if (mood == "attention")
     canvas.drawCircle(cx, y + 9, 4, accent);
@@ -246,13 +299,14 @@ void home() {
       box(182, 48, 128, 117, panel);
       text("Start the", 246, 72, dim);
       text("ORC bridge", 246, 94, mint);
-      text("USB / BLE / WiFi", 246, 132, white);
+      text(board::wireless ? "USB / BLE / WiFi" : "USB", 246, 132, white);
       String ip = stationAddress();
       text(ip.length() ? ip : "Waiting for live data", 160, 210, dim);
       return;
     }
     text("Start the ORC bridge", 120, 213);
-    text("USB   /   Bluetooth   /   WiFi", 120, 236, dim);
+    text(board::wireless ? "USB   /   Bluetooth   /   WiFi" : "Connect via USB",
+         120, 236, dim);
     String ip = stationAddress();
     text(ip.length() ? ip : "Waiting for live data", 120, 280, dim);
     return;
@@ -271,7 +325,7 @@ void home() {
     if (layout.wide) {
       int y = 65 + i * 45;
       if (i)
-        canvas.drawFastHLine(192, y - 23, 108, 0x222a);
+        canvas.drawFastHLine(192, y - 23, 108, wideDivider);
       int available = 125 - textWidth(values[i], 2);
       text(labels[i], 181, y, dim,
            textWidth(labels[i], bodyFont) <= available ? bodyFont : 2,
@@ -285,7 +339,7 @@ void home() {
     const int centers[] = {49, 127, 198};
     int x = centers[i];
     if (i)
-      canvas.drawFastVLine(i == 1 ? 94 : 160, 211, 34, 0x426a);
+      canvas.drawFastVLine(i == 1 ? 94 : 160, 211, 34, divider);
     text(values[i], x, 216, white, textWidth(values[i], 4) > 70 ? 2 : 4);
     text(labels[i], x, 241, dim, bodyFont);
   }
@@ -404,6 +458,7 @@ void clearFeed() {
   page = Home;
   dirty = true;
 }
+#ifdef BUDDY_WIRELESS
 void drawTrust() {
   int half = layout.half(), w = layout.width(), y = layout.nav();
   text(trustPage == List ? "ORC  /  BLUETOOTH" : "ORC", 12, 17, mint, 2,
@@ -502,8 +557,10 @@ void trustTap(int x, int y, uint32_t duration) {
     message(ok ? "Access revoked" : "Could not revoke");
   }
 }
+#endif
 void draw() {
   canvas.fillSprite(bg);
+#ifdef BUDDY_WIRELESS
   if (trustPage != Closed) {
     drawTrust();
     canvas.pushSprite(0, 0);
@@ -511,6 +568,7 @@ void draw() {
     dirty = false;
     return;
   }
+#endif
   box(5, 3, 56, 28, panel, 7);
   text("ORC", 10, 17, white, 2, ML_DATUM);
   canvas.drawRoundRect(39, 10, 10, 15, 2, mint);
@@ -520,11 +578,14 @@ void draw() {
     canvas.fillCircle(70, 17, 3, connected ? mint : dim);
     text(connected ? linkName(active) : "Offline", 97, 17, dim);
   }
+#ifdef BUDDY_BATTERY
   float voltage = analogReadMilliVolts(PIN_BAT_ADC) * 0.002f;
   if (voltage > 3 && voltage < 4.35)
     text(String(voltage, 2) + "V", layout.width() - 90, 17, dim);
-  text(muted ? "Muted" : "Sound", layout.width() - 11, 17, muted ? dim : mint,
-       2, MR_DATUM);
+#endif
+  if (sound::ready)
+    text(muted ? "Muted" : "Sound", layout.width() - 11, 17, muted ? dim : mint,
+         2, MR_DATUM);
   if (page == Home)
     home();
   else
@@ -585,17 +646,25 @@ void sendCommand(String cmd, String id) {
   draw();
   reply(active, out);
 }
-int brightness = 100;
+int brightness = board::defaultBrightness;
 bool sleeping = false;
+bool inverted = board::defaultInverted;
+
+bool setInverted(bool value) {
+  if (inverted == value)
+    return true;
+  if (!displayPrefs.putBool("inverted", value))
+    return false;
+  inverted = value;
+  lcd.invertDisplay(value);
+  return true;
+}
 void backlight() { ledcWrite(0, sleeping ? 0 : (brightness * 255 + 50) / 100); }
 void rotateDisplay(bool wide) {
   if (wide == layout.wide)
     return;
-  bool prior = layout.wide;
-  if (orient(wide))
-    displayPrefs.putBool("wide", layout.wide);
-  else if (!orient(prior))
-    ESP.restart();
+  orient(wide);
+  displayPrefs.putBool("wide", wide);
   if (page == Confirm)
     page = Inbox;
   restartReview();
@@ -626,7 +695,7 @@ bool control(JsonObjectConst d) {
     displayPrefs.putUChar("volume", sound::volume);
     return true;
   }
-  if (!strcmp(field, "mute") && v.is<bool>()) {
+  if (sound::ready && !strcmp(field, "mute") && v.is<bool>()) {
     muted = v.as<bool>();
     dirty = true;
     return true;
@@ -645,6 +714,8 @@ bool control(JsonObjectConst d) {
     setSleeping(v.as<bool>());
     return true;
   }
+  if (!strcmp(field, "inverted") && v.is<bool>())
+    return setInverted(v.as<bool>());
   if (!strcmp(field, "orientation") && (v == "landscape" || v == "portrait")) {
     bool wide = v == "landscape";
     rotateDisplay(wide);
@@ -654,13 +725,18 @@ bool control(JsonObjectConst d) {
 }
 void tap(int x, int y, uint32_t duration) {
   dirty = true;
+#ifdef BUDDY_WIRELESS
   if (trustPage != Closed) {
     trustTap(x, y, duration);
     return;
   }
+#endif
   if (y < 34 && x < 64) {
     if (duration >= 1000 && !waiting) {
-      trustScreen(List);
+      if (board::wireless)
+        trustScreen(List);
+      else if (page == Home)
+        message(setInverted(!inverted) ? "Colors changed" : "Save failed");
       return;
     }
     rotateDisplay(!layout.wide);
@@ -668,7 +744,7 @@ void tap(int x, int y, uint32_t duration) {
   }
   const int action = layout.actions(), nav = layout.nav();
   bool onAction = y >= action && y < action + 41;
-  if (y < 35 && x >= layout.width() - 60) {
+  if (sound::ready && y < 35 && x >= layout.width() - 60) {
     muted = !muted;
     if (!muted)
       sound::chime();
@@ -749,18 +825,19 @@ void linkEnded(Link link) {
     requestCopy = "";
   }
 }
-void receiveLine(const String &line, Link link) {
-  if (deserializeJson(*incoming, line, DeserializationOption::NestingLimit(8)))
-    return;
+static void handleMessage(Link link) {
   auto d = incoming->as<JsonObjectConst>();
   if (link == USB && d["cmd"] == "pair") {
+#ifdef BUDDY_WIRELESS
     if (pairDevice(d)) {
       Serial.println("{\"ack\":\"pair\",\"ok\":true}");
       Serial.flush();
       delay(200);
       ESP.restart();
-    } else
-      Serial.println("{\"ack\":\"pair\",\"ok\":false}");
+      return;
+    }
+#endif
+    Serial.println("{\"ack\":\"pair\",\"ok\":false}");
     return;
   }
   if (d["cmd"] == "control") {
@@ -770,7 +847,11 @@ void receiveLine(const String &line, Link link) {
     return;
   }
   if (d["cmd"] == "network") {
+#ifdef BUDDY_WIRELESS
     bool ok = link == BLE && d.size() == 3 && configureNetwork(d);
+#else
+    bool ok = false;
+#endif
     reply(link, ok ? R"({"ack":"network","ok":true})"
                    : R"({"ack":"network","ok":false})");
     incoming->clear();
@@ -786,12 +867,16 @@ void receiveLine(const String &line, Link link) {
     if (link == USB && d["probe"].is<uint32_t>())
       s["probe"] = d["probe"].as<uint32_t>();
     s["ok"] = true;
+    s["board"] = board::name;
+    s["inverted"] = inverted;
+    s["wireless"] = board::wireless;
     s["touch"] = hasTouch;
     s["audio"] = sound::ready;
     s["muted"] = muted;
     s["volume"] = sound::volume;
     s["brightness"] = brightness;
     s["sleeping"] = sleeping;
+#ifdef BUDDY_BATTERY
     int mv = 0;
     for (int i = 0; i < 8; ++i)
       mv += analogReadMilliVolts(PIN_BAT_ADC);
@@ -801,6 +886,7 @@ void receiveLine(const String &line, Link link) {
       s["battery_pct_estimate"] =
           constrain(map(mv, 3300, 4200, 0, 100), 0, 100);
     }
+#endif
     s["waiting"] = waiting;
     s["last_result_ms"] = lastResultMs;
     s["uptime"] = millis();
@@ -818,9 +904,11 @@ void receiveLine(const String &line, Link link) {
 #endif
     s["trust_screen"] = int(trustPage);
     s["trusted"] = 0;
+#ifdef BUDDY_WIRELESS
     for (int i = 0; i < trust::capacity; i++)
       if (trust::keyAt(i))
         s["trusted"] = s["trusted"].as<int>() + 1;
+#endif
     s["width"] = layout.width();
     s["height"] = layout.height();
     String out;
@@ -829,12 +917,14 @@ void receiveLine(const String &line, Link link) {
     return;
   }
 #ifdef BUDDY_BENCH
+#ifdef BUDDY_WIRELESS
   if (link == USB && d["cmd"] == "compare_code") {
     Serial.println(trustPage == Compare && d["code"] == trust::code()
                        ? "MATCH"
                        : "NO MATCH");
     return;
   }
+#endif
   if (link == USB && d["cmd"] == "panel") {
     draw();
     int matches = 0;
@@ -853,6 +943,7 @@ void receiveLine(const String &line, Link link) {
     draw();
     return;
   }
+#ifdef BOARD_HAS_PSRAM
   if (link == USB && d["cmd"] == "frame") {
     // Freeze one frame and read its runs in numbered blocks. Continuous raw
     // RGB streams can overrun a slow USB host and tear across animations.
@@ -887,6 +978,7 @@ void receiveLine(const String &line, Link link) {
     }
     return;
   }
+#endif
 #endif
   if (d["ack"].is<const char *>()) {
     if (link != active || (!waiting && !uncertain) ||
@@ -946,6 +1038,18 @@ void receiveLine(const String &line, Link link) {
     sound::chime();
   reply(link, "{\"ack\":\"snapshot\",\"ok\":true}");
 }
+void receiveLine(const String &line, Link link) {
+  if (!deserializeJson(*incoming, line, DeserializationOption::NestingLimit(8)))
+    handleMessage(link);
+}
+
+bool receiveUsbLine(char *line) {
+  auto *prior = state;
+  if (!deserializeJson(*incoming, line, DeserializationOption::NestingLimit(8)))
+    handleMessage(USB);
+  return prior != state;
+}
+
 void setup() {
   actionSeq = esp_random();
   Serial.setRxBufferSize(4096);
@@ -955,21 +1059,23 @@ void setup() {
   digitalWrite(TFT_BL, LOW);
   lcd.init();
   displayPrefs.begin("buddy-display", false);
-  if (!psramFound() || !orient(displayPrefs.getBool("wide", false))) {
+  inverted = displayPrefs.getBool("inverted", board::defaultInverted);
+  lcd.invertDisplay(inverted);
+  state = new DynamicJsonDocument(board::jsonCapacity);
+  incoming = new DynamicJsonDocument(board::jsonCapacity);
+  if (!state->capacity() || !incoming->capacity() || !beginDisplay() ||
+      !beginLinks()) {
     lcd.fillScreen(TFT_BLACK);
-    lcd.drawString("PSRAM unavailable", 15, 120, 2);
+    lcd.drawString("Insufficient memory", 15, 120, 2);
     digitalWrite(TFT_BL, HIGH);
     while (true) {
-      Serial.println("PSRAM unavailable");
+      Serial.println("Insufficient memory");
       delay(3000);
     }
   }
-  state = new DynamicJsonDocument(131072);
-  incoming = new DynamicJsonDocument(131072);
   hasTouch = touch::begin();
   if (sound::begin())
     sound::setVolume(displayPrefs.getUChar("volume", 50));
-  beginLinks();
   draw();
   ledcSetup(0, 5000, 8);
   ledcAttachPin(TFT_BL, 0);
@@ -979,6 +1085,7 @@ void setup() {
 void loop() {
   pollLinks();
   uint32_t now = millis();
+#ifdef BUDDY_WIRELESS
   if (trustPage == Pair && trust::code().length())
     trustScreen(Compare);
   if ((trustPage == Pair || trustPage == Compare) && !pairingOpen()) {
@@ -987,6 +1094,7 @@ void loop() {
   }
   if ((trustPage == List || trustPage == Forget) && now - trustSince > 90000)
     trustScreen(Closed);
+#endif
   if (connected && now - received > 30000) {
     connected = false;
     page = Home;

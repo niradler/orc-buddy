@@ -1,5 +1,15 @@
 #pragma once
+#include "board.h"
 #include <Arduino.h>
+#ifndef BUDDY_ES8311
+namespace sound {
+constexpr bool ready = false;
+constexpr int volume = 0;
+inline bool begin() { return false; }
+inline bool setVolume(int) { return false; }
+inline bool chime() { return false; }
+} // namespace sound
+#else
 #include <Wire.h>
 #include <driver/i2s.h>
 
@@ -88,3 +98,4 @@ inline bool chime() {
   return true;
 }
 } // namespace sound
+#endif

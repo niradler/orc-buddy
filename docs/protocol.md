@@ -22,3 +22,9 @@ Each snapshot carries `v`, Unix seconds `t`, `mood`, `sessions`, `needs_you`, `r
 For a durable request, echo its `version` on `respond` or `answer`. The bridge rejects mismatches and submits the reviewed version to ORC. If ORC rejects an outdated request, refresh the inbox before making a new decision. Live chat requests can omit the version.
 
 Other commands are `answer` with `id` and `choice`, `read` with `id`, and `ping`. The bridge responds with `ack` naming the command and a boolean `ok`. For `respond`, `answer` and `read`, it echoes the optional nonzero 32-bit unsigned `seq` number. Update the bridge before the firmware so each confirmation can be matched to its action. Chat requests use `chat:<runId>:<requestId>`. A device must never act on a display-only item.
+
+## Device profiles
+
+USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. USB-only boards reject pairing, network and sound controls.
+
+Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The existing `brightness` control accepts an integer from 1 to 100 for the current boot. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.

@@ -1,14 +1,28 @@
 # ORC Buddy
 
-Review [ORC](https://github.com/niradler/orc) notifications and answer requests on a Freenove FNK0104B. This repository includes the firmware, bridge, simulator and wireless adapter. The bridge uses the published `@orcai/sdk` and ORC API. It needs no custom ORC build.
+Review [ORC](https://github.com/niradler/orc) notifications and answer requests on a Freenove FNK0104B or a supported 2.8-inch Cheap Yellow Display (CYD). This repository includes the firmware, bridge, simulator and wireless adapter. The bridge uses the published `@orcai/sdk` and ORC API. It needs no custom ORC build.
 
-## Quick start
+## Choose your board
 
-Download the source and the FNK0104B firmware bundle from [Releases](https://github.com/niradler/orc-buddy/releases). Extract both. Follow [the flashing guide](docs/firmware.md) for a new board or an update. The source checkout supplies the computer-side bridge.
+All three profiles share the same Home, Inbox, Feed and confirmation screens. Choose the firmware by board and LCD controller. The number of USB sockets is only a clue.
+
+| Board | PlatformIO environment | Connection | Display defaults |
+| --- | --- | --- | --- |
+| Freenove FNK0104B, ESP32-S3 | `fnk0104b` | USB, Bluetooth or Wi-Fi | 100% brightness, inversion on |
+| 2.8-inch ESP32 CYD, ILI9341 | `cyd` | USB | 60% brightness, inversion on |
+| 2.8-inch ESP32 CYD, ST7789 (often dual USB) | `cyd-st7789` | USB | 60% brightness, inversion off |
+
+The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch. Freenove has capacitive touch and also supports sound, battery readings and wireless startup on Windows.
+
+1. Get the [source checkout](#build-firmware-from-source) and [flash the matching firmware](docs/firmware.md). The Freenove release bundle is for `fnk0104b` only.
+2. Run `bun install --frozen-lockfile`, then `bun run buddy --list-ports` to find the board.
+3. [Try the offline demo](#try-a-safe-demo) or [connect to ORC](#connect-to-orc).
+
+**Switching devices?** Stop the previous bridge and recheck the port. Windows can reuse a COM number when you swap boards. If two adapters look identical, connect one at a time to identify them. Each USB bridge process opens one port.
 
 ## Connect to ORC
 
-Install Bun 1.4 or later. Windows USB also requires Node.js on PATH. From this checkout, run `bun install --frozen-lockfile`. Flash new boards using the instructions below.
+Install Bun 1.4 or later. Windows USB also requires Node.js on PATH.
 
 Start ORC. Supply its existing `ORC_API_SECRET` through the environment for the default local server at `http://127.0.0.1:7700`. For a different endpoint, set `ORC_API_BASE` to the server origin and provide `ORC_BUDDY_TOKEN` securely. The token takes precedence. Keep credentials out of shell history and Git.
 
@@ -18,21 +32,20 @@ Connect Buddy by USB and run `bun run buddy --list-ports`. Replace `COM3` with t
 bun run buddy --device COM3
 ```
 
-The display shows live session counts, active work, daily token usage and alerts. Tap **Inbox** to review an item. Tap **Feed** to review notifications and mark one read. The badge shows the total unread count. Buddy puts unread items first within the latest 50 notifications. Buddy starts muted. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
+The display shows live session counts, active work, daily token usage and alerts. Tap **Inbox** to review an item. Tap **Feed** to review notifications and mark one read. The badge shows the total unread count. Buddy puts unread items first within the latest 50 notifications. On Freenove, Buddy starts muted. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
 
-Tap **ORC** in the top left to switch between portrait and landscape, even when offline. Buddy remembers the layout after a restart. Turning the display during confirmation cancels the selection. Review the request again to send a response.
+Tap **ORC** in the top left to switch between portrait and landscape, even when offline. Buddy remembers the layout after a restart. On CYD, hold **ORC** for one second on Home to toggle and save color inversion. Turning the display during confirmation cancels the selection. Review the request again to send a response.
 
 ## Build firmware from source
 
-Update the ORC bridge before flashing Buddy. This target is the 2.8-inch, 240×320 ILI9341 ESP32-S3 with FT6336U capacitive touch, 16 MB flash and 8 MB octal PSRAM. Other boards can use different wiring.
-
-Back up the existing firmware and verify the port before flashing. With PlatformIO Core installed, clone the device repository and build the firmware. Replace `COM3` with the port you verified.
+Back up the board first. Install PlatformIO Core and update the bridge and firmware together. This example targets the ILI9341 CYD on COM3. Replace `cyd` in both commands with your [board's environment](#choose-your-board) and `COM3` with the verified port.
 
 ```sh
 git clone https://github.com/niradler/orc-buddy.git
 cd orc-buddy
-pio run
-pio run --target upload --upload-port COM3
+pio device list
+pio run -e cyd
+pio run -e cyd -t upload --upload-port COM3
 ```
 
 Close the serial monitor before starting the bridge. Run `bun run buddy --simulate` to preview live data in a terminal. **Simulator actions affect real requests.**
@@ -41,7 +54,7 @@ Close the serial monitor before starting the bridge. Run `bun run buddy --simula
 
 Stop the live bridge. Run `bun run demo COM3`, open **Inbox**, choose **Allow** or **Deny** and hold to confirm. Answer the colour question and watch the terminal record both choices. This demo keeps sample data in memory and never contacts ORC or runs commands. Stop with Ctrl+C and restart to replay.
 
-For Bluetooth, pair first and run `python radio.py --ble --bridge bun bridge/demo.ts`. Use `bun run demo --check` to test without hardware.
+For Freenove Bluetooth, pair first and run `python radio.py --ble --bridge bun bridge/demo.ts`. Use `bun run demo --check` to test without hardware.
 
 ## Answer a request
 
@@ -51,7 +64,7 @@ For Bluetooth, pair first and run `python radio.py --ble --bridge bun bridge/dem
 
 Text that cannot be shown completely, complex actions, free text, multiple selections and native terminal waits require review in ORC. Secret questions stay off the device. Commands and notifications may still contain sensitive text. Anyone holding a paired Buddy can act on displayed requests. Keep the device and its USB connection trusted. Restrict a bridge with `--project <id>` to avoid showing unrelated work. Account-wide token usage is hidden in this mode.
 
-## Wireless pairing
+## Wireless pairing (Freenove only)
 
 Stop any running bridge first. From the `orc-buddy` checkout, use Python 3.11 or newer in a virtual environment and run `python -m pip install -r requirements.txt`.
 

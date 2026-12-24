@@ -1,8 +1,36 @@
 # Flash ORC Buddy
 
-Use the **Freenove FNK0104B** ESP32-S3 with the 2.8-inch ILI9341, FT6336U touch, 16 MB flash and 8 MB octal PSRAM. Other boards with similar screens may use different pins. Back up the board first. Flashing replaces existing software. Stop bridges and serial monitors, connect a USB data cable and verify the port. Keep the battery connected only as specified by the board manufacturer.
+## Choose a board
 
-## Install from a release
+All profiles use a 240×320 panel. Check the actual controller and wiring. USB connector count is a clue and the USB serial adapter cannot identify the panel.
+
+| PlatformIO environment | Hardware | Touch | Links | Default colors and backlight |
+| --- | --- | --- | --- | --- |
+| `fnk0104b` | Freenove FNK0104B, ESP32-S3, 16 MB flash, 8 MB octal PSRAM, ILI9341 | FT6336U | USB, BLE, Wi-Fi | Inversion on, 100% |
+| `cyd` | ESP32-2432S028R, classic ESP32, 4 MB flash, ILI9341 | XPT2046 | USB | Inversion on, 60% |
+| `cyd-st7789` | Classic 4 MB CYD with ST7789, often dual USB | XPT2046 | USB | Inversion off, 60% |
+
+Only Freenove includes the ES8311 sound driver and battery readings. CYD uses a 16-color screen buffer and parses USB frames in place so a complete 64 KiB request frame fits without PSRAM. Use a stylus or steady pressure on its resistive screen.
+
+## Build and flash from source
+
+Flashing replaces existing software. Back up the complete flash privately. Stop serial monitors and bridges. Use a data cable, check the USB port and select just one environment. If two adapters look identical, connect them one at a time. Run these commands in the checkout with PlatformIO Core installed. Replace `COM3` and `cyd` throughout with your port and environment.
+
+```sh
+pio device list
+pio run -e cyd
+pio run -e cyd -t upload --upload-port COM3
+python .agents/skills/buddy-device/scripts/check.py --board cyd --port COM3 --both
+bun run demo COM3
+```
+
+The optional check requires pyserial. It verifies the local build and the running profile, rotates from idle Home and restores the layout. Check upload hashes, then test **Inbox** and **Feed** with the offline demo. Stop the demo before running the [USB bridge](../README.md#connect-to-orc).
+
+Tap **ORC** to rotate. On CYD Home, hold **ORC** for one second to switch between normal and inverted colors. The preference survives restarts and firmware updates. If the display is blank or distorted, verify the panel and wiring before changing profiles. Both CYD profiles use the same MCU and a successful upload cannot distinguish them.
+
+## Install a Freenove release bundle
+
+Use the FNK0104B bundle from [Releases](https://github.com/niradler/orc-buddy/releases) only with that board. Classic ESP32 uses a different bootloader offset. Use the source instructions above for CYD.
 
 Extract the firmware ZIP and open a terminal in that folder. Check the files against `SHA256SUMS` using `sha256sum -c SHA256SUMS` or compare the output of `Get-FileHash *.bin` in PowerShell. Install esptool in a Python virtual environment and check the target. Replace `COM3` with your port throughout.
 
@@ -25,6 +53,14 @@ python -m esptool --chip esp32s3 --port COM3 write_flash 0x10000 firmware.bin
 
 Wait for hash verification and restart. The display should show the disconnected screen until you start a bridge. Return to the [quick start](../README.md) to connect. For recovery, reconnect USB, close any process holding the port and recheck the board model and flash size before trying again. Avoid USB pairing unless you intend to replace every trusted computer.
 
-## Build and verify
+## Maintain the board profiles
 
-The release uses the PlatformIO environment pinned in [platformio.ini](../platformio.ini). Run `pio run` with bench flags unset and inspect `.pio/build/fnk0104b`. For a board check, see [buddy-device](../.agents/skills/buddy-device/SKILL.md). The firmware archive includes third-party notices. Its four binaries come from the same build and framework installation.
+Keep shared flags and pinned dependencies in `[env]` in [platformio.ini](../platformio.ini). Extend `cyd_base` for a different controller on the same wiring. For a new hardware family, define the MCU, partitions, display pins, source filter and dependencies in its environment. Set capabilities, touch pins and brightness in [board.h](../src/board.h). Match the link driver and memory budget. The USB-only driver owns two line buffers and the wireless driver copies strings into larger JSON documents.
+
+Each touch driver returns portrait pixels through [touch.h](../src/touch.h). Keep rotation, drawing, request review and actions shared. New resolutions require layout and hit-test work. The sprite reuses its allocation across rotations, so recheck geometry and LCD readback when upgrading TFT_eSPI.
+
+```sh
+pio run -e fnk0104b -e cyd -e cyd-st7789
+```
+
+Use one PlatformIO invocation for the build matrix. Plain `pio run` retains the Freenove default. Run the [device checks](../.agents/skills/buddy-device/SKILL.md) on the selected board before claiming hardware support. Never distribute bench builds.

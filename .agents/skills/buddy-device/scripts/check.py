@@ -1,6 +1,7 @@
 """Verify a local Buddy build and optionally inspect a connected board."""
 
 import argparse
+import configparser
 import hashlib
 import json
 import secrets
@@ -41,8 +42,11 @@ def exchange(port, cmd, **fields):
     )
 
 
-def verify(port, both, bench):
+def verify(port, board, both, bench):
     initial = exchange(port, "status")
+    require(initial.get("board") == board, "Connected board profile mismatch")
+    require(initial.get("touch"), "Touch driver failed to initialize")
+    require(("reviewed" in initial) == bench, "Connected firmware mode mismatch")
     original = initial["width"]
 
     def rotate(width):
@@ -74,7 +78,18 @@ def verify(port, both, bench):
             print(
                 {
                     k: row[k]
-                    for k in ("width", "height", "uptime", "live", "link", "muted")
+                    for k in (
+                        "board",
+                        "width",
+                        "height",
+                        "uptime",
+                        "live",
+                        "link",
+                        "muted",
+                        "inverted",
+                        "brightness",
+                        "heap",
+                    )
                 }
             )
             if bench:
@@ -90,15 +105,26 @@ def verify(port, both, bench):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    config = configparser.ConfigParser(interpolation=None)
+    config.read("platformio.ini", encoding="utf-8")
+    targets = [s[4:] for s in config.sections() if s.startswith("env:")]
+    parser.add_argument(
+        "--board", choices=targets, default=config["platformio"]["default_envs"]
+    )
     parser.add_argument("--port")
     parser.add_argument("--both", action="store_true")
     parser.add_argument("--bench", action="store_true")
     args = parser.parse_args()
     if (args.both or args.bench) and not args.port:
         parser.error("--both and --bench require --port")
-    data = Path(".pio/build/fnk0104b/firmware.bin").read_bytes()
+    data = Path(f".pio/build/{args.board}/firmware.bin").read_bytes()
     hooks = [b"compare_code", b"LCD matches", b"FRAME %u", b"tap\x00"]
-    require(all((tag in data) == args.bench for tag in hooks), "Unexpected bench hooks")
+    required = hooks if args.board == "fnk0104b" else [b"LCD matches", b"tap\x00"]
+    require(args.board.encode() + b"\x00" in data, "Wrong local board profile")
+    if args.bench:
+        require(all(tag in data for tag in required), "Missing bench hooks")
+    else:
+        require(not any(tag in data for tag in hooks), "Unexpected bench hooks")
     print("Local firmware SHA256", hashlib.sha256(data).hexdigest())
     if args.port:
         import serial
@@ -108,7 +134,7 @@ def main():
         port.port = args.port
         with port:
             time.sleep(1)
-            verify(port, args.both, args.bench)
+            verify(port, args.board, args.both, args.bench)
 
 
 if __name__ == "__main__":
