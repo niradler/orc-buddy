@@ -37,7 +37,7 @@ The device discards incomplete transfers after five seconds without a piece, on 
 
 ### Display controls
 
-Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The existing `brightness` control accepts an integer from 1 to 100 for the current boot. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.
+Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The `brightness` control accepts an integer from 1 to 100 and saves it across restarts. The default is 50. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.
 
 ## Firmware updates
 

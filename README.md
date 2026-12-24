@@ -8,9 +8,9 @@ All three profiles share the same Home, Inbox, Feed and confirmation screens. Ch
 
 | Board | PlatformIO environment | Connection | Display defaults |
 | --- | --- | --- | --- |
-| Freenove FNK0104B, ESP32-S3 | `fnk0104b` | USB, Bluetooth or Wi-Fi | 100% brightness, inversion on |
-| 2.8-inch ESP32 CYD, ILI9341 | `cyd` | USB + Bluetooth or Wi-Fi | 60% brightness, inversion on |
-| 2.8-inch ESP32 CYD, ST7789 (often dual USB) | `cyd-st7789` | USB + Bluetooth or Wi-Fi | 60% brightness, inversion off |
+| Freenove FNK0104B, ESP32-S3 | `fnk0104b` | USB, Bluetooth or Wi-Fi | 50% brightness, inversion on |
+| 2.8-inch ESP32 CYD, ILI9341 | `cyd` | USB + Bluetooth or Wi-Fi | 50% brightness, inversion on |
+| 2.8-inch ESP32 CYD, ST7789 (often dual USB) | `cyd-st7789` | USB + Bluetooth or Wi-Fi | 50% brightness, inversion off |
 
 The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch. All boards support USB, Bluetooth, Wi-Fi and the same sound controls. CYD uses one radio at a time. Freenove has capacitive touch, battery readings and concurrent radios. All three profiles support [Bluetooth Low Energy (BLE) pairing](#trust-a-computer-over-bluetooth) and automatic Bluetooth startup on Windows.
 
@@ -41,7 +41,7 @@ The display shows live session counts, active work, daily token usage and alerts
 Tap **ORC ☰** in the top left to open **Settings**, even when offline. Tap **Back** to close it. Opening Settings cancels an unfinished confirmation and restarts the request review. If a response is being sent, wait for its result first.
 
 - **Rotate** switches between portrait and landscape. **Invert colors** toggles the panel colors. Buddy remembers both settings after a restart.
-- Use **−** and **+** to adjust **Brightness** for the current session. **Sleep** turns the screen off. Tap the screen to wake it.
+- Use **−** and **+** to adjust **Brightness**. Buddy starts at 50% and remembers your last setting after a restart. **Sleep** turns the screen off. Tap the screen to wake it.
 - **Pairing** opens the trusted computer list. Tap **Add PC** to pair over Bluetooth on any supported board.
 
 ## Build firmware from source
@@ -83,7 +83,7 @@ Stop any running bridge first. Keep only the target Buddy powered during Bluetoo
 3. Check that the name and all six digits match on both screens. If anything differs or you didn't start pairing, tap **Deny**. If they match, hold **Allow** for one second and release within a minute.
 4. Wait for **Trusted** in the terminal. Run `python radio.py --ble --check` to check the connection, then `python radio.py --ble` to keep the feed live.
 
-Buddy remembers up to four computers. Stop the previous bridge before switching computers. Tap **ORC ☰** → **Pairing**, select a computer and hold **Forget** to revoke access. If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
+Buddy remembers up to four computers. Reconnecting uses the existing entry. A computer paired by USB appears as **USB computer**. Stop the previous bridge before switching computers. Tap **ORC ☰** → **Pairing**, select a computer and hold **Forget** to revoke access. If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
 
 The adapter keeps one device key per user in `~/.orc/buddy.key`. Keep it private. To switch devices, use `--replace` with `--pair-ble`. This replaces the local key after verification. Forget the computer on the previous device separately.
 
@@ -137,7 +137,7 @@ Windows checks every minute and starts the worker if it has stopped. Duplicate s
 
 ### Change device settings
 
-To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--brightness 75` (1–100), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Only Freenove measures battery voltage. Its battery percentage is a voltage-based estimate and may read high on USB power.
+To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--brightness 75` (1–100, saved across restarts), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Only Freenove measures battery voltage. Its battery percentage is a voltage-based estimate and may read high on USB power.
 
 ## Verify a build
 

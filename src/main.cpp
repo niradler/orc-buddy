@@ -770,6 +770,18 @@ bool setInverted(bool value) {
   return true;
 }
 void backlight() { ledcWrite(0, sleeping ? 0 : (brightness * 255 + 50) / 100); }
+bool setBrightness(int value) {
+  if (value < 1 || value > 100)
+    return false;
+  if (brightness == value)
+    return true;
+  if (!displayPrefs.putUChar("brightness", value))
+    return false;
+  brightness = value;
+  backlight();
+  dirty = true;
+  return true;
+}
 void rotateDisplay(bool wide) {
   if (wide == layout.wide)
     return;
@@ -807,9 +819,11 @@ void settingsTap(int x, int y) {
       message("Save failed");
     }
   } else if (m.dimmer.contains(x, y) || m.brighter.contains(x, y)) {
-    brightness =
-        constrain(brightness + (m.dimmer.contains(x, y) ? -10 : 10), 1, 100);
-    backlight();
+    int next = brightness + (m.dimmer.contains(x, y) ? -10 : 10);
+    if (!setBrightness(constrain(next, 1, 100))) {
+      menuOpen = false;
+      message("Save failed");
+    }
   } else if (m.sleep.contains(x, y)) {
     setSleeping(true);
   } else if (m.pairing.contains(x, y)) {
@@ -836,12 +850,8 @@ bool control(JsonObjectConst d) {
       !muted && sound::volume) {
     return sound::chime();
   }
-  if (!strcmp(field, "brightness") && v.is<int>() && v.as<int>() >= 1 &&
-      v.as<int>() <= 100) {
-    brightness = v.as<int>();
-    backlight();
-    return true;
-  }
+  if (!strcmp(field, "brightness") && v.is<int>())
+    return setBrightness(v.as<int>());
   if (!strcmp(field, "sleep") && v.is<bool>()) {
     setSleeping(v.as<bool>());
     return true;
@@ -1253,6 +1263,10 @@ void setup() {
   digitalWrite(TFT_BL, LOW);
   lcd.init();
   displayPrefs.begin("buddy-display", false);
+  int savedBrightness =
+      displayPrefs.getUChar("brightness", board::defaultBrightness);
+  if (savedBrightness >= 1 && savedBrightness <= 100)
+    brightness = savedBrightness;
   inverted = displayPrefs.getBool("inverted", board::defaultInverted);
   lcd.invertDisplay(inverted);
   // On the classic ESP32 initialize the controller first, then allocate the

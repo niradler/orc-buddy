@@ -8,7 +8,6 @@ static_assert(SCREEN_W == 240 && SCREEN_H == 320, "Unsupported Buddy layout");
 #if defined(BUDDY_FNK0104B)
 #define BUDDY_ES8311
 #define BUDDY_BATTERY
-constexpr int DEFAULT_BRIGHTNESS = 100;
 constexpr int PIN_BAT_ADC = 9; // 1:2 divider
 constexpr int PIN_TOUCH_SDA = 16;
 constexpr int PIN_TOUCH_SCL = 15;
@@ -16,7 +15,6 @@ constexpr int PIN_TOUCH_RST = 18;
 constexpr int PIN_TOUCH_INT = 17;
 #elif defined(BUDDY_CYD)
 #define BUDDY_DAC_SPEAKER
-constexpr int DEFAULT_BRIGHTNESS = 60;
 constexpr int PIN_TOUCH_CLK = 25;
 constexpr int PIN_TOUCH_MISO = 39;
 constexpr int PIN_TOUCH_MOSI = 32;
@@ -27,7 +25,7 @@ constexpr int PIN_TOUCH_INT = 36;
 #endif
 
 namespace board {
-constexpr int defaultBrightness = DEFAULT_BRIGHTNESS;
+constexpr int defaultBrightness = 50;
 constexpr const char *name = BUDDY_BOARD;
 #ifdef TFT_INVERSION_ON
 constexpr bool defaultInverted = true;

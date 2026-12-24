@@ -6,9 +6,9 @@ All profiles use a 240×320 panel. Check the actual controller and wiring. USB c
 
 | PlatformIO environment | Hardware | Touch | Links | Default colors and backlight |
 | --- | --- | --- | --- | --- |
-| `fnk0104b` | Freenove FNK0104B, ESP32-S3, 16 MB flash, 8 MB octal PSRAM, ILI9341 | FT6336U | USB, BLE, Wi-Fi | Inversion on, 100% |
-| `cyd` | ESP32-2432S028R, classic ESP32, 4 MB flash, ILI9341 | XPT2046 | USB + BLE or Wi-Fi | Inversion on, 60% |
-| `cyd-st7789` | Classic 4 MB CYD with ST7789, often dual USB | XPT2046 | USB + BLE or Wi-Fi | Inversion off, 60% |
+| `fnk0104b` | Freenove FNK0104B, ESP32-S3, 16 MB flash, 8 MB octal PSRAM, ILI9341 | FT6336U | USB, BLE, Wi-Fi | Inversion on, 50% |
+| `cyd` | ESP32-2432S028R, classic ESP32, 4 MB flash, ILI9341 | XPT2046 | USB + BLE or Wi-Fi | Inversion on, 50% |
+| `cyd-st7789` | Classic 4 MB CYD with ST7789, often dual USB | XPT2046 | USB + BLE or Wi-Fi | Inversion off, 50% |
 
 Freenove uses the ES8311, supports both radios together and measures battery voltage through its onboard divider. The standard CYD routes DAC2 on GPIO26 to its amplified P4 speaker connector. It has no dedicated battery sensing circuit. See the [CYD pinout](https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display/blob/main/PINS.md) and [schematic](https://www.ardboard.com/downloads/ESP32_2432S028R_Schematics.pdf).
 
