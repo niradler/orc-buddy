@@ -6,7 +6,14 @@ const char *linkName(Link link);
 void receiveLine(const String &line, Link link);
 void linkEnded(Link link);
 // Returns true only if the parser retained the input as the new snapshot.
-bool receiveUsbLine(char *line);
+bool receiveBufferedLine(char *line, Link link);
+#ifndef BOARD_HAS_PSRAM
+constexpr size_t bleChunk = 1024;
+bool beginFrames();
+void pollUsb();
+void clearFragments();
+void receiveBleFrame(const uint8_t *data, size_t size);
+#endif
 bool beginLinks();
 void pollLinks();
 void reply(Link link, const String &line);

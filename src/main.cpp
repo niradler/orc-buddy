@@ -78,7 +78,7 @@ SettingsLayout settingsLayout() {
           {10, bottom - 2 * step, w - 20},
           {10, bottom - step, 48},
           {w - 58, bottom - step, 48},
-          {10, bottom, board::wireless ? split : w - 20},
+          {10, bottom, split},
           {layout.half() + 3, bottom, split}};
 }
 // The small sprite stores palette indices. Full-color targets draw RGB565
@@ -327,13 +327,13 @@ void home() {
       box(182, 48, 128, 117, panel);
       text("Start the", 246, 72, dim);
       text("ORC bridge", 246, 94, mint);
-      text(board::wireless ? "USB / BLE / WiFi" : "USB", 246, 132, white);
+      text(board::wifi ? "USB / BLE / WiFi" : "USB / BLE", 246, 132, white);
       String ip = stationAddress();
       text(ip.length() ? ip : "Waiting for live data", 160, 210, dim);
       return;
     }
     text("Start the ORC bridge", 120, 213);
-    text(board::wireless ? "USB   /   Bluetooth   /   WiFi" : "Connect via USB",
+    text(board::wifi ? "USB   /   Bluetooth   /   WiFi" : "USB   /   Bluetooth",
          120, 236, dim);
     String ip = stationAddress();
     text(ip.length() ? ip : "Waiting for live data", 120, 280, dim);
@@ -487,7 +487,6 @@ void clearFeed() {
   page = Home;
   dirty = true;
 }
-#ifdef BUDDY_WIRELESS
 void drawTrust() {
   int half = layout.half(), w = layout.width(), y = layout.nav();
   text(trustPage == List ? "ORC  /  BLUETOOTH" : "ORC", 12, 17, mint, 2,
@@ -589,7 +588,6 @@ void trustTap(int x, int y, uint32_t duration) {
     message(ok ? "Access revoked" : "Could not revoke");
   }
 }
-#endif
 void drawSettings() {
   const auto m = settingsLayout();
   const int w = layout.width(), mid = layout.half();
@@ -610,8 +608,7 @@ void drawSettings() {
   text("Brightness", mid, m.dimmer.y + 10, dim);
   text(String(brightness) + "%", mid, m.dimmer.y + 30, mint, bodyFont);
   action(m.sleep, "Sleep");
-  if (board::wireless)
-    action(m.pairing, "Pairing");
+  action(m.pairing, "Pairing");
 }
 
 void drawDashboard() {
@@ -656,10 +653,8 @@ void draw() {
   canvas.fillSprite(bg);
   if (menuOpen)
     drawSettings();
-#ifdef BUDDY_WIRELESS
   else if (trustPage != Closed)
     drawTrust();
-#endif
   else
     drawDashboard();
   canvas.pushSprite(0, 0);
@@ -755,7 +750,7 @@ void settingsTap(int x, int y) {
     backlight();
   } else if (m.sleep.contains(x, y)) {
     setSleeping(true);
-  } else if (board::wireless && m.pairing.contains(x, y)) {
+  } else if (m.pairing.contains(x, y)) {
     trustScreen(List);
   }
 }
@@ -804,12 +799,10 @@ void tap(int x, int y, uint32_t duration) {
     settingsTap(x, y);
     return;
   }
-#ifdef BUDDY_WIRELESS
   if (trustPage != Closed) {
     trustTap(x, y, duration);
     return;
   }
-#endif
   if (y < 34 && x < 64) {
     if (waiting)
       return;
@@ -906,7 +899,6 @@ void linkEnded(Link link) {
 static void handleMessage(Link link) {
   auto d = incoming->as<JsonObjectConst>();
   if (link == USB && d["cmd"] == "pair") {
-#ifdef BUDDY_WIRELESS
     if (pairDevice(d)) {
       Serial.println("{\"ack\":\"pair\",\"ok\":true}");
       Serial.flush();
@@ -914,7 +906,6 @@ static void handleMessage(Link link) {
       ESP.restart();
       return;
     }
-#endif
     Serial.println("{\"ack\":\"pair\",\"ok\":false}");
     return;
   }
@@ -925,11 +916,7 @@ static void handleMessage(Link link) {
     return;
   }
   if (d["cmd"] == "network") {
-#ifdef BUDDY_WIRELESS
     bool ok = link == BLE && d.size() == 3 && configureNetwork(d);
-#else
-    bool ok = false;
-#endif
     reply(link, ok ? R"({"ack":"network","ok":true})"
                    : R"({"ack":"network","ok":false})");
     incoming->clear();
@@ -947,7 +934,11 @@ static void handleMessage(Link link) {
     s["ok"] = true;
     s["board"] = board::name;
     s["inverted"] = inverted;
-    s["wireless"] = board::wireless;
+    s["wireless"] = true;
+    s["wifi"] = board::wifi;
+#ifndef BOARD_HAS_PSRAM
+    s["ble_chunk"] = bleChunk;
+#endif
     s["touch"] = hasTouch;
     s["audio"] = sound::ready;
     s["muted"] = muted;
@@ -971,6 +962,10 @@ static void handleMessage(Link link) {
     s["reset_reason"] = int(esp_reset_reason());
     s["psram"] = ESP.getPsramSize();
     s["heap"] = ESP.getFreeHeap();
+#ifdef BUDDY_BENCH
+    s["free8"] = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    s["largest8"] = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+#endif
     s["ip"] = stationAddress();
     s["live"] = connected;
     s["link"] = linkName(active);
@@ -983,11 +978,9 @@ static void handleMessage(Link link) {
 #endif
     s["trust_screen"] = int(trustPage);
     s["trusted"] = 0;
-#ifdef BUDDY_WIRELESS
     for (int i = 0; i < trust::capacity; i++)
       if (trust::keyAt(i))
         s["trusted"] = s["trusted"].as<int>() + 1;
-#endif
     s["width"] = layout.width();
     s["height"] = layout.height();
     String out;
@@ -996,14 +989,12 @@ static void handleMessage(Link link) {
     return;
   }
 #ifdef BUDDY_BENCH
-#ifdef BUDDY_WIRELESS
   if (link == USB && d["cmd"] == "compare_code") {
     Serial.println(trustPage == Compare && d["code"] == trust::code()
                        ? "MATCH"
                        : "NO MATCH");
     return;
   }
-#endif
   if (link == USB && d["cmd"] == "panel") {
     draw();
     int matches = 0;
@@ -1122,10 +1113,10 @@ void receiveLine(const String &line, Link link) {
     handleMessage(link);
 }
 
-bool receiveUsbLine(char *line) {
+bool receiveBufferedLine(char *line, Link link) {
   auto *prior = state;
   if (!deserializeJson(*incoming, line, DeserializationOption::NestingLimit(8)))
-    handleMessage(USB);
+    handleMessage(link);
   return prior != state;
 }
 
@@ -1164,7 +1155,6 @@ void setup() {
 void loop() {
   pollLinks();
   uint32_t now = millis();
-#ifdef BUDDY_WIRELESS
   if (trustPage == Pair && trust::code().length())
     trustScreen(Compare);
   if ((trustPage == Pair || trustPage == Compare) && !pairingOpen()) {
@@ -1173,7 +1163,6 @@ void loop() {
   }
   if ((trustPage == List || trustPage == Forget) && now - trustSince > 90000)
     trustScreen(Closed);
-#endif
   if (connected && now - received > 30000) {
     connected = false;
     page = Home;

@@ -6,7 +6,7 @@ constexpr int SCREEN_H = TFT_HEIGHT;
 static_assert(SCREEN_W == 240 && SCREEN_H == 320, "Unsupported Buddy layout");
 
 #if defined(BUDDY_FNK0104B)
-#define BUDDY_WIRELESS
+#define BUDDY_WIFI
 #define BUDDY_ES8311
 #define BUDDY_BATTERY
 constexpr int DEFAULT_BRIGHTNESS = 100;
@@ -29,10 +29,10 @@ constexpr int PIN_TOUCH_INT = 36;
 namespace board {
 constexpr int defaultBrightness = DEFAULT_BRIGHTNESS;
 constexpr const char *name = BUDDY_BOARD;
-#ifdef BUDDY_WIRELESS
-constexpr bool wireless = true;
+#ifdef BUDDY_WIFI
+constexpr bool wifi = true;
 #else
-constexpr bool wireless = false;
+constexpr bool wifi = false;
 #endif
 
 #ifdef TFT_INVERSION_ON
@@ -46,8 +46,8 @@ constexpr int colorDepth = 16;
 constexpr int jsonCapacity = 131072;
 #else
 constexpr int colorDepth = 4;
-// USB parses strings in place. The v1 schema needs under 900 array/object
-// slots.
+// USB and BLE parse strings in place. The v1 schema needs under 900
+// array/object slots.
 constexpr int jsonCapacity = 16384;
 #endif
 } // namespace board
