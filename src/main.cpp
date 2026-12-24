@@ -1,4 +1,5 @@
 #include "board.h"
+#include "idle.h"
 #include "link.h"
 #include "ota.h"
 #include "sound.h"
@@ -27,12 +28,20 @@ public:
 };
 DisplayCanvas canvas(&lcd);
 DynamicJsonDocument *state, *incoming;
+#ifdef BOARD_HAS_PSRAM
+DynamicJsonDocument *staging;
+#endif
+int displayedComputer = -1;
 Link active = USB;
-enum Screen { Home, Inbox, Activity, Confirm };
+enum Screen { Home, Inbox, Activity, Confirm, Sessions, Providers };
 Screen page = Home;
 bool menuOpen = false;
 int brightness = board::defaultBrightness;
-bool sleeping = false;
+bool sleeping = false, saver = false, batterySleep = false;
+IdlePolicy idle;
+uint32_t lastInteraction = 0, unpluggedSince = 0;
+int quotaIndex = 0, sessionIndex = 0, providerStart = 0;
+String savedQuota;
 bool inverted = board::defaultInverted;
 enum TrustPage { Closed, List, Pair, Compare, Forget };
 TrustPage trustPage = Closed;
@@ -251,11 +260,28 @@ void stroke(int x, int y, int endX, int endY, int width, uint16_t color) {
   for (int i = -width / 2; i < width / 2; ++i)
     canvas.drawLine(x + i, y, endX + i, endY, color);
 }
+void mark(int x, int y, int radius, float angle, uint16_t color) {
+  int px[4], py[4];
+  for (int i = 0; i < 4; ++i) {
+    float a = angle + i * PI / 2;
+    px[i] = x + roundf(radius * cosf(a));
+    py[i] = y + roundf(radius * sinf(a));
+  }
+  for (int i = 0; i < 4; ++i)
+    stroke(px[i], py[i], px[(i + 1) % 4], py[(i + 1) % 4], max(2, radius / 8),
+           color);
+  for (int i = 0; i < 4; ++i) {
+    px[i] = x + (px[i] - x) * 2 / 5;
+    py[i] = y + (py[i] - y) * 2 / 5;
+  }
+  canvas.fillTriangle(px[0], py[0], px[1], py[1], px[2], py[2], color);
+  canvas.fillTriangle(px[2], py[2], px[3], py[3], px[0], py[0], color);
+}
 void face(String mood, uint16_t accent) {
   if (board::colorDepth == 4)
     canvas.setPaletteColor(glow,
                            canvas.alphaBlend(62, palette[accent], palette[bg]));
-  const int cx = layout.wide ? 90 : 120;
+  const int cx = saver ? layout.half() : layout.wide ? 90 : 120;
   const int orbit = layout.wide ? 79 : 97;
   float t = frameTime / 560.f;
   int y = 96 + int(4 * sin(t));
@@ -280,6 +306,8 @@ void face(String mood, uint16_t accent) {
   sparkle(cx - orbit + 8, y - 30, 4 + int(2 * cos(t)), accent);
   sparkle(cx + orbit - 10, y + 22, 5, white);
   canvas.fillEllipse(cx, 150, 40 + int(4 * sin(t)), 4, shadow);
+  if (saver)
+    mark(cx, 96, 88, frameTime / 6400.f, shadeOf(blue, 105));
   stroke(cx, y - 34, cx + 8, y - 49, 4, dim);
   canvas.fillCircle(cx + 8, y - 49, 6, accent);
   canvas.fillCircle(cx + 6, y - 51, 2, white);
@@ -308,80 +336,190 @@ void face(String mood, uint16_t accent) {
     for (int i = -6; i <= 6; i++)
       canvas.fillCircle(cx + i, y + 11 - i * i / 10, 1, accent);
 }
-void home() {
-  String mood = connected ? (*state)["mood"].as<String>() : "offline";
-  uint16_t accent = mood == "attention" ? amber
-                    : mood == "error"   ? red
-                    : mood == "busy"    ? blue
-                                        : mint;
-  face(mood, accent);
-  String label = !connected            ? "Standing by"
-                 : mood == "attention" ? "Needs you"
-                 : mood == "busy"      ? "Working"
-                 : mood == "celebrate" ? "All done!"
-                 : mood == "error"     ? "Check ORC"
-                                       : "All clear";
-  canvas.setFreeFont(&FreeSansBold12pt7b);
-  text(label, layout.wide ? 90 : 120, layout.wide ? 168 : 174, accent, 1);
-  canvas.setTextFont(2);
-  if (!connected) {
-    if (layout.wide) {
-      box(182, 48, 128, 117, panel);
-      text("Start the", 246, 72, dim);
-      text("ORC bridge", 246, 94, mint);
-      text(board::concurrentRadios ? "USB / BLE / WiFi"
-           : bluetoothActive()     ? "USB / BLE"
-                                   : "USB / WiFi",
-           246, 132, white);
-      String ip = stationAddress();
-      text(ip.length() ? ip : "Waiting for live data", 160, 210, dim);
-      return;
+JsonArray sessionsList() { return (*state)["activity"].as<JsonArray>(); }
+JsonArray quotas() { return (*state)["limits"].as<JsonArray>(); }
+String resetIn(uint32_t reset) {
+  const uint32_t now = (*state)["t"] | 0U;
+  if (!reset || reset <= now)
+    return "Usage";
+  uint32_t mins = (reset - now + 59) / 60;
+  if (mins >= 1440)
+    return "Resets in " + String(mins / 1440) + "d " + String(mins / 60 % 24) +
+           "h";
+  if (mins >= 60)
+    return "Resets in " + String(mins / 60) + "h " + String(mins % 60) + "m";
+  return "Resets in " + String(mins) + "m";
+}
+int summaryTop() { return layout.wide ? 125 : 179; }
+String quotaKey(int i) {
+  auto q = quotas()[i];
+  return String(q["provider"] | "") + "|" + String(q["window"] | "");
+}
+String quotaName(int i) {
+  auto q = quotas()[i];
+  String name = q["provider"] | "Plan";
+  if (name.length())
+    name.setCharAt(0, toupper((unsigned char)name[0]));
+  String period = q["window"] | "";
+  period.replace(" window", "");
+  return period.length() ? name + "  " + period : name;
+}
+String quotaStatus(int i) {
+  auto q = quotas()[i];
+  if (q["used"].is<int>())
+    return String(q["used"].as<int>()) + "%";
+  return q["status"] == "signed_out" ? "Signed out" : "No data";
+}
+void providerList() {
+  const int count = quotas().size(), w = layout.width(), nav = layout.nav(),
+            step = layout.wide ? 49 : 63;
+  if (providerStart >= count)
+    providerStart = 0;
+  text("Select usage", layout.half(), 19, mint, bodyFont);
+  for (int row = 0; row < 3 && providerStart + row < count; row++) {
+    int i = providerStart + row, y = 38 + row * step;
+    box(10, y, w - 20, step - 5, panel, 9);
+    if (i == quotaIndex)
+      box(10, y + 6, 4, step - 17, mint, 2);
+    String status = quotaStatus(i);
+    int cy = y + (step - 5) / 2;
+    if (quotas()[i]["used"].is<int>()) {
+      cy -= 5;
+      const int track = w - 44;
+      int filled =
+          track * constrain(quotas()[i]["used"].as<int>(), 0, 100) / 100;
+      box(22, cy + 15, track, 4, divider, 2);
+      if (filled)
+        box(22, cy + 15, filled, 4, mint, min(2, filled / 2));
     }
-    text("Start the ORC bridge", 120, 213);
-    text(board::concurrentRadios ? "USB   /   Bluetooth   /   WiFi"
-         : bluetoothActive()     ? "USB   /   Bluetooth"
-                                 : "USB   /   WiFi",
-         120, 236, dim);
+    text(fit(quotaName(i), w - 50 - textWidth(status, 2), bodyFont), 21, cy,
+         white, bodyFont, ML_DATUM);
+    text(status, w - 20, cy, quotas()[i]["used"].is<int>() ? mint : dim, 2,
+         MR_DATUM);
+  }
+  button("Back", 10, nav, layout.half() - 13);
+  if (count > 3)
+    button("More  >", layout.half() + 3, nav, layout.half() - 13);
+}
+void home() {
+  int w = layout.width(), half = layout.half(), nav = layout.nav(),
+      bottom = summaryTop();
+  if (!connected) {
+    face("offline", blue);
+    int x = layout.wide ? 246 : half, y = layout.wide ? 90 : 215;
+    text("Waiting for", x, y - 11, dim);
+    text("ORC bridge", x, y + 12, mint, bodyFont);
     String ip = stationAddress();
-    text(ip.length() ? ip : "Waiting for live data", 120, 280, dim);
+    text(ip.length() ? ip : "USB  /  BLE  /  Wi-Fi", half, nav + 20, dim);
     return;
   }
-  if (layout.wide)
-    box(174, 42, 140, 136, panel);
-  else
-    box(4, 198, 232, 60, panel);
-  auto stats = (*state)["sessions"];
-  String values[] = {compact(stats["total"] | 0), compact(stats["working"] | 0),
-                     (*state)["tokens_today"].isNull()
-                         ? "--"
-                         : compact((*state)["tokens_today"] | 0L)};
-  const char *labels[] = {"Sessions", "Active", "Tokens"};
-  for (int i = 0; i < 3; i++) {
-    if (layout.wide) {
-      int y = 65 + i * 45;
-      if (i)
-        canvas.drawFastHLine(192, y - 23, 108, wideDivider);
-      int available = 125 - textWidth(values[i], 2);
-      text(labels[i], 181, y, dim,
-           textWidth(labels[i], bodyFont) <= available ? bodyFont : 2,
-           ML_DATUM);
-      text(values[i], 308, y, white,
-           textWidth(values[i], 4) <= 124 - textWidth(labels[i], bodyFont) ? 4
-                                                                           : 2,
-           MR_DATUM);
-      continue;
+  const int top = 37;
+  const int by = layout.wide ? 82 : 97;
+  box(10, top, w - 20, bottom - top - 4, panel, 12);
+  mark(32, top + 20, 12, 0, mint);
+  int count = quotas().size();
+  if (quotaIndex >= count)
+    quotaIndex = 0;
+  if (count) {
+    auto q = quotas()[quotaIndex];
+    int percent = constrain(q["used"].as<int>(), 0, 100);
+    String name = quotaName(quotaIndex);
+    uint16_t accent = percent >= 95 ? red : percent >= 80 ? amber : mint;
+    text(fit(name, w - 134, bodyFont), 51, top + 20, white, bodyFont, ML_DATUM);
+    if (q["used"].is<int>()) {
+      text(String(percent) + "%", w - 21, top + 20, accent, 4, MR_DATUM);
+      const int track = w - 44;
+      box(22, by, track, 10, divider, 5);
+      int filled = track * percent / 100;
+      if (filled)
+        box(22, by, filled, 10, accent, min(5, filled / 2));
+      text(resetIn(q["reset"] | 0U), 22, by + 23, dim, 2, ML_DATUM);
+    } else {
+      text(quotaStatus(quotaIndex), 22, by + 8, dim, bodyFont, ML_DATUM);
     }
-    const int centers[] = {49, 127, 198};
-    int x = centers[i];
-    if (i)
-      canvas.drawFastVLine(i == 1 ? 94 : 160, 211, 34, divider);
-    text(values[i], x, 216, white, textWidth(values[i], 4) > 70 ? 2 : 4);
-    text(labels[i], x, 241, dim, bodyFont);
+    if (count > 1)
+      text("Plans  >", w - 22, by + 23, mint, 2, MR_DATUM);
+    else if (q["used"].is<int>())
+      text("used", w - 22, by + 23, dim, 2, MR_DATUM);
+    if (!layout.wide)
+      text("Subscription usage", half, by + 56, dim);
+  } else {
+    text("Today", 52, top + 20, white, bodyFont, ML_DATUM);
+    text((*state)["tokens_today"].isNull()
+             ? String("--")
+             : compact((*state)["tokens_today"] | 0L),
+         w - 22, top + 20, mint, 4, MR_DATUM);
+    text("Tokens   /   No quota data", half, (top + bottom) / 2 + 11, dim);
   }
-  button("Inbox  " + String(tasks().size()), 10, layout.nav(),
-         layout.half() - 13, tasks().size() ? amber : panel);
-  button("Feed  " + compact((*state)["unread"] | 0), layout.half() + 3,
-         layout.nav(), layout.half() - 13);
+  auto stats = (*state)["sessions"];
+  const int cy = (bottom + nav) / 2 - 3;
+  const String numbers[] = {compact(stats["total"] | 0),
+                            compact(stats["working"] | 0),
+                            (*state)["tokens_today"].isNull()
+                                ? String("--")
+                                : compact((*state)["tokens_today"] | 0L)};
+  const char *labels[] = {"Sessions", "Active",
+                          layout.wide ? "Tokens today" : "Tokens"};
+  for (int i = 0; i < 3; i++) {
+    int x = i == 0 ? w * 17 / 100 : i == 1 ? w * 47 / 100 : w * 80 / 100;
+    if (i)
+      canvas.drawFastVLine(i == 1 ? w * 33 / 100 : w * 61 / 100, cy - 16, 34,
+                           divider);
+    text(numbers[i], x, cy - 8,
+         i == 1 && stats["working"].as<int>() ? blue : white,
+         textWidth(numbers[i], 4) <= w / 3 - 4 ? 4 : bodyFont);
+    text(labels[i], x, cy + 14, dim);
+  }
+  const int split = w * 44 / 100;
+  button("Requests " + compact(tasks().size()), 10, nav, split - 13,
+         tasks().size() ? amber : panel);
+  String countText = compact((*state)["unread"] | 0);
+  String label = "Notifications " + countText;
+  if (textWidth(label, 2) > w - split - 21)
+    label = "Alerts " + countText;
+  button(label, split + 3, nav, w - split - 13,
+         (*state)["unread"].as<int>() ? blue : panel);
+}
+void sessionDetails() {
+  const int w = layout.width(), nav = layout.nav(), half = layout.half(),
+            count = sessionsList().size();
+  if (sessionIndex >= count)
+    sessionIndex = 0;
+  const int top = layout.wide ? 39 : 61;
+  box(10, top, w - 20, nav - top - 10, panel);
+  if (!count)
+    text("No live sessions", half, (nav + top) / 2, dim, bodyFont);
+  else {
+    auto row = sessionsList()[sessionIndex];
+    String status = row["state"] | "Idle";
+    text(fit(row["agent"] | "Agent", w - 145, bodyFont), 21, top + 21, blue,
+         bodyFont, ML_DATUM);
+    text(status, w - 22, top + 21,
+         status == "Waiting"   ? amber
+         : status == "Working" ? mint
+                               : dim,
+         bodyFont, MR_DATUM);
+    wrap(row["name"] | "Session", top + 48, layout.wide ? 3 : 5);
+    String value =
+        row["tokens"].isNull() ? String("--") : compact(row["tokens"] | 0L);
+    text(value + " tokens", 20, nav - 31, dim, 2, ML_DATUM);
+    text(String(sessionIndex + 1) + " / " + String(count), w - 20, nav - 31,
+         mint, 2, MR_DATUM);
+  }
+  button("Home", 10, nav, layout.prevX() - 16);
+  if (count > 1) {
+    button("Prev", layout.prevX(), nav, layout.nextX() - layout.prevX() - 6);
+    button("Next", layout.nextX(), nav, w - layout.nextX() - 10);
+  }
+}
+int linkedRequest() {
+  const char *id = news()[notice]["request"] | "";
+  if (!*id)
+    return -1;
+  for (int i = 0; i < int(tasks().size()); ++i)
+    if (tasks()[i]["id"] == id)
+      return i;
+  return -1;
 }
 bool safe = false;
 int reviewOffset = 0, nextOffset = 0;
@@ -398,10 +536,10 @@ void details() {
   int titleY = top + 17, promptY = top + 40;
   String position = total ? String(index + 1) + " / " + String(total) : "0";
   if (layout.wide) {
-    text((feed ? String("Feed  ") : String("Inbox  ")) + position, 155, 17,
-         white);
+    text((feed ? String("Notifications  ") : String("Requests  ")) + position,
+         155, 17, white);
   } else {
-    text(feed ? "Activity" : "Inbox", 12, 52, white, 4, ML_DATUM);
+    text(feed ? "Notifications" : "Requests", 12, 52, white, 4, ML_DATUM);
     text(position, 224, 52, dim, 2, MR_DATUM);
   }
   box(10, top, layout.width() - 20, action - top - 8, panel);
@@ -415,7 +553,9 @@ void details() {
     text(n["unread"].as<bool>() ? "UNREAD" : "READ", 20, titleY, mint, bodyFont,
          ML_DATUM);
     wrap(n["line"].as<String>(), promptY, layout.wide ? 3 : 4);
-    if (n["unread"])
+    if (linkedRequest() >= 0)
+      button("Review request  >", 10, action, layout.width() - 20, amber);
+    else if (n["unread"])
       button("Mark read", 10, action, layout.width() - 20, mint);
   } else {
     auto r = tasks()[item];
@@ -423,12 +563,21 @@ void details() {
     String title = r["title"] | "";
     String prompt = r["hint"] | "";
     String header = project + " / " + title;
-    text(fit(header, layout.content(), bodyFont), 20, titleY, amber, bodyFont,
-         ML_DATUM);
     bool eligible = r["actionable"].as<bool>() && printable(header) &&
                     printable(prompt) && !prompt.isEmpty() &&
-                    textWidth(header, bodyFont) <= layout.content() &&
                     !submittedAlready(r["id"].as<String>());
+    // A long title must be reviewed in full, just like a long command.
+    if (eligible && textWidth(header, bodyFont) > layout.content()) {
+      String full;
+      if (full.reserve(header.length() + prompt.length() + 3) &&
+          full.concat(header) && full.concat(" | ") && full.concat(prompt)) {
+        prompt = std::move(full);
+        header = r["kind"] == "approval" ? "Approval request" : "Question";
+      } else
+        eligible = false;
+    }
+    text(fit(header, layout.content(), bodyFont), 20, titleY, amber, bodyFont,
+         ML_DATUM);
     int remaining = 0;
     safe = wrap(prompt.substring(reviewOffset), promptY, layout.wide ? 3 : 5,
                 white, eligible ? &remaining : nullptr) &&
@@ -490,6 +639,7 @@ void trustScreen(TrustPage next) {
 }
 void clearFeed() {
   connected = false;
+  saver = false;
   state->clear();
   page = Home;
   dirty = true;
@@ -504,16 +654,32 @@ void drawTrust() {
     text("Use Wi-Fi", w - 57, 17, white);
   }
   if (trustPage == List) {
-    text("Trusted computers", half, 46, white, 4);
+    if (pendingComputer() >= 0)
+      text(
+          fit("Waiting: " + trust::nameAt(pendingComputer()), w - 20, bodyFont),
+          half, 46, amber, bodyFont);
+    else
+      text("Trusted computers", half, 46, white, 4);
     int step = layout.wide ? 30 : 44;
     for (int i = 0; i < trust::capacity; i++) {
       String label = trust::nameAt(i);
       int top = 65 + i * step;
       box(10, top, w - 20, step - 4, panel);
       if (label.length()) {
-        text(fit(label, w - 67, bodyFont), 20, top + step / 2 - 2,
-             connectedComputer() == i ? mint : white, bodyFont, ML_DATUM);
-        text(">", w - 26, top + step / 2 - 2, dim);
+        const int cy = top + step / 2 - 2;
+        const bool current = connectedComputer() == i,
+                   pending = pendingComputer() == i;
+        String info = pending ? "Cancel" : computerTransport(i);
+        uint16_t accent = current ? mint : pending ? amber : dim;
+        if (current || pending)
+          canvas.fillCircle(20, cy, 4, accent);
+        int more = w - 51;
+        text(fit(label, more - 35 - textWidth(info, 2), bodyFont), 30, cy,
+             current ? mint : white, bodyFont, ML_DATUM);
+        text(info, more - 5, cy, accent, 2, MR_DATUM);
+        canvas.drawFastVLine(more, cy - 8, 16, divider);
+        for (int j = -1; j <= 1; ++j)
+          canvas.fillCircle(more + 20 + j * 6, cy, 2, dim);
       } else
         text("Available", 20, top + step / 2 - 2, dim, bodyFont, ML_DATUM);
     }
@@ -570,8 +736,15 @@ void trustTap(int x, int y, uint32_t duration) {
     int i = (y - 65) / step;
     if (x >= 10 && x < layout.width() - 10 && (y - 65) % step < step - 4 &&
         trust::keyAt(i)) {
-      selectedPC = i;
-      trustScreen(Forget);
+      if (board::concurrentRadios && x < layout.width() - 51) {
+        if (!waiting)
+          selectComputer(i);
+        trustSince = millis();
+        dirty = true;
+      } else {
+        selectedPC = i;
+        trustScreen(Forget);
+      }
     }
     return;
   }
@@ -604,7 +777,7 @@ void trustTap(int x, int y, uint32_t duration) {
     trustScreen(Closed);
     message(ok ? "Computer trusted" : "Pairing failed");
   } else if (trustPage == Forget) {
-    bool current = selectedPC == connectedComputer();
+    bool current = selectedPC == displayedComputer;
     bool ok = revokeComputer(selectedPC);
     if (current && ok)
       clearFeed();
@@ -647,13 +820,15 @@ void drawDashboard() {
   }
 #ifdef BUDDY_BATTERY
   float voltage = analogReadMilliVolts(PIN_BAT_ADC) * 0.002f;
-  if (voltage > 3 && voltage < 4.35)
+  if (!compactBar && voltage > 3 && voltage < 4.35)
     text(String(voltage, 2) + "V", layout.width() - 90, 17, dim);
 #endif
   if (sound::ready)
     text(muted ? "Muted" : "Sound", layout.width() - 11, 17, muted ? dim : mint,
          2, MR_DATUM);
-  if (page == Home)
+  if (page == Sessions)
+    sessionDetails();
+  else if (page == Home)
     home();
   else
     details();
@@ -703,8 +878,13 @@ void draw() {
     canvas.setViewport(0, -top, layout.width(), layout.height());
     if (ota::active())
       drawUpdate();
-    else if (menuOpen)
+    else if (saver) {
+      face("idle", mint);
+      text("ORC", layout.half(), layout.wide ? 202 : 223, dim, bodyFont);
+    } else if (menuOpen)
       drawSettings();
+    else if (page == Providers)
+      providerList();
     else if (trustPage != Closed)
       drawTrust();
     else
@@ -796,6 +976,9 @@ void rotateDisplay(bool wide) {
   dirty = true;
 }
 void setSleeping(bool value) {
+  batterySleep = false;
+  saver = false;
+  lastInteraction = millis();
   sleeping = value;
   if (value) {
     menuOpen = false;
@@ -879,6 +1062,32 @@ void tap(int x, int y, uint32_t duration) {
     }
     return;
   }
+  if (page == Providers && !menuOpen) {
+    if (x < 10 || x >= layout.width() - 10)
+      return;
+    int nav = layout.nav(), step = layout.wide ? 49 : 63;
+    if (y >= nav && y < nav + 41) {
+      if (x < layout.half() - 3)
+        page = Home;
+      else if (x >= layout.half() + 3 && quotas().size() > 3)
+        providerStart =
+            providerStart + 3 < int(quotas().size()) ? providerStart + 3 : 0;
+    } else if (y >= 38 && y < 38 + 3 * step && (y - 38) % step < step - 5 &&
+               x >= 10 && x < layout.width() - 10) {
+      int i = providerStart + (y - 38) / step;
+      if (i < int(quotas().size())) {
+        String key = quotaKey(i);
+        if (savedQuota != key && !displayPrefs.putString("quota", key))
+          message("Save failed");
+        else {
+          savedQuota = key;
+          quotaIndex = i;
+        }
+        page = Home;
+      }
+    }
+    return;
+  }
   if (menuOpen) {
     settingsTap(x, y);
     return;
@@ -913,9 +1122,35 @@ void tap(int x, int y, uint32_t duration) {
     message("Verify in ORC");
     return;
   }
-  if (page == Home) {
+  if (page == Sessions) {
+    int count = sessionsList().size();
     if (y >= nav && y < nav + 41) {
-      page = x < layout.half() ? Inbox : Activity;
+      if (x < layout.prevX() - 5)
+        page = Home;
+      else if (count > 1)
+        sessionIndex =
+            (sessionIndex + (x >= layout.nextX() ? 1 : count - 1)) % count;
+    }
+    return;
+  }
+  if (page == Home) {
+    if (x < 10 || x >= layout.width() - 10)
+      return;
+    if (y >= 37 && y < summaryTop() && quotas().size() > 1) {
+      providerStart = (quotaIndex / 3) * 3;
+      page = Providers;
+      return;
+    }
+    if (y >= summaryTop() && y < nav) {
+      sessionIndex = 0;
+      page = Sessions;
+      return;
+    }
+    if (y >= nav && y < nav + 41) {
+      int split = layout.width() * 44 / 100;
+      if (x >= split - 3 && x < split + 3)
+        return;
+      page = x < split ? Inbox : Activity;
       restartReview();
       item = notice = choice = 0;
     }
@@ -949,6 +1184,14 @@ void tap(int x, int y, uint32_t duration) {
     }
   } else if (onAction && count) {
     if (feed) {
+      int linked = linkedRequest();
+      if (linked >= 0) {
+        item = linked;
+        choice = 0;
+        page = Inbox;
+        restartReview();
+        return;
+      }
       if (news()[notice]["unread"])
         sendCommand("read", news()[notice]["id"].as<String>());
     } else if (nextOffset > reviewOffset) {
@@ -972,6 +1215,12 @@ void tap(int x, int y, uint32_t duration) {
   }
 }
 } // namespace
+bool canChangeComputer() {
+  return !waiting && !down && !ota::active() && page != Confirm &&
+         page != Inbox && page != Activity &&
+         (trustPage == Closed || trustPage == List) &&
+         (!connected || active != USB);
+}
 void linkEnded(Link link) {
   if (connected && active == link) {
     clearFeed();
@@ -982,6 +1231,8 @@ void linkEnded(Link link) {
 }
 static void handleMessage(Link link) {
   auto d = incoming->as<JsonObjectConst>();
+  if (link != USB && !acceptsControl() && d["cmd"] != "status")
+    return;
   if (d["cmd"] == "update") {
     if (page == Home && !connected && !sleeping && !menuOpen && !waiting &&
         !down && trustPage == Closed && ota::offer(d, link)) {
@@ -1027,7 +1278,7 @@ static void handleMessage(Link link) {
     return;
   }
   if (d["cmd"] == "status") {
-    StaticJsonDocument<1024> s;
+    StaticJsonDocument<1280> s;
     s["ack"] = "status";
     if (link == USB && d["probe"].is<uint32_t>())
       s["probe"] = d["probe"].as<uint32_t>();
@@ -1051,6 +1302,11 @@ static void handleMessage(Link link) {
     s["volume"] = sound::volume;
     s["brightness"] = brightness;
     s["sleeping"] = sleeping;
+    s["saver"] = saver;
+    s["battery_sleep"] = batterySleep;
+#ifdef BUDDY_BATTERY
+    s["usb_host"] = Serial.isPlugged();
+#endif
 #ifdef BUDDY_BATTERY
     int mv = 0;
     for (int i = 0; i < 8; ++i)
@@ -1083,6 +1339,18 @@ static void handleMessage(Link link) {
     s["offset"] = reviewOffset;
 #endif
     s["trust_screen"] = int(trustPage);
+    s["active_pc"] = connectedComputer();
+    s["pending_pc"] = pendingComputer();
+    if (link == USB) {
+      int pc = connectedComputer();
+      s["named_pc"] = pc >= 0 && trust::nameAt(pc) != "USB computer";
+      s["plans"] = quotas().size();
+      if (quotaIndex < int(quotas().size()))
+        s["usage_pct"] = quotas()[quotaIndex]["used"];
+      s["sessions"] = sessionsList().size();
+      s["requests"] = tasks().size();
+      s["notifications"] = news().size();
+    }
     s["trusted"] = 0;
     for (int i = 0; i < trust::capacity; i++)
       if (trust::keyAt(i))
@@ -1198,20 +1466,56 @@ template <typename Input> static bool receiveMessage(Input line, Link link) {
   }
   if (ota::active())
     return false;
-  bool changed = !connected || active != link;
+  int source = link == USB ? -1 : inboundComputer();
+  bool changed = !connected || active != link || displayedComputer != source;
   bool wasAlert = connected && (*state)["mood"] == "attention";
   String oldValue = reviewedItem(state->as<JsonObjectConst>());
-  // Fail closed if a complete but malformed snapshot replaces the old view.
-  auto error = deserializeJson(*state, line, depth);
-  auto d = state->as<JsonObjectConst>();
+  // A standby or malformed peer cannot overwrite an active review.
+  auto *next = state;
+#ifdef BOARD_HAS_PSRAM
+  next = staging;
+#endif
+  auto error = deserializeJson(*next, line, depth);
+  auto d = next->as<JsonObjectConst>();
   if (error || d["v"] != 1 || !d["sessions"].is<JsonObjectConst>() ||
       !d["needs_you"].is<JsonArrayConst>() ||
       !d["recent"].is<JsonArrayConst>() || !d["mood"].is<const char *>() ||
       d.containsKey("cmd") || d.containsKey("ack")) {
+#ifndef BOARD_HAS_PSRAM
     clearFeed();
     restartReview();
     down = false;
+#endif
     return false;
+  }
+  if (source >= 0)
+    trust::learnComputerName(source, d["computer"] | "");
+#ifdef BOARD_HAS_PSRAM
+  if (!acceptFeed(link) ||
+      (changed && connected && (waiting || down || page == Confirm))) {
+    standbyFeed();
+    reply(link, "{\"ack\":\"snapshot\",\"ok\":true,\"standby\":true}");
+    return false;
+  }
+  staging = state;
+  state = next;
+#endif
+  commitFeed(link);
+  if (changed) {
+    if (displayedComputer != source) {
+      for (auto &id : submitted)
+        id = "";
+      pendingId = "";
+      uncertain = false;
+      requestCopy = "";
+      restartReview();
+      sessionIndex = item = notice = choice = 0;
+      if (connected) {
+        page = Home;
+        down = false;
+      }
+    }
+    displayedComputer = source;
   }
   bool alert = d["mood"] == "attention" && (changed || !wasAlert);
   if (page == Inbox || page == Confirm || page == Activity) {
@@ -1235,11 +1539,34 @@ template <typename Input> static bool receiveMessage(Input line, Link link) {
     if (!visible)
       entry = "";
   }
+  quotaIndex = 0;
+  bool foundProvider = false;
+  for (int i = 0; i < int(quotas().size()); i++) {
+    if (quotaKey(i) == savedQuota) {
+      quotaIndex = i;
+      break;
+    }
+    // A signed-out account has no windows. Follow it after sign-in.
+    if (!foundProvider &&
+        savedQuota.startsWith(String(quotas()[i]["provider"] | "") + "|")) {
+      quotaIndex = i;
+      foundProvider = true;
+    }
+  }
   active = link;
   received = millis();
   connected = true;
   dirty = true;
-  if (alert && sleeping)
+  uint32_t latest = d["latest"] | 0U, stamp = d["t"] | 0U;
+  bool busy = (d["sessions"]["working"] | 0) > 0 ||
+              (d["sessions"]["waiting"] | 0) > 0 || tasks().size() ||
+              (d["unread"] | 0) > 0;
+  idle.observe(received, busy, stamp, latest);
+  if (saver && !idle.canAnimate(received, lastInteraction)) {
+    down = false;
+    saver = false;
+  }
+  if (alert && sleeping && !batterySleep)
     setSleeping(false);
   if (alert && !muted)
     sound::chime();
@@ -1267,6 +1594,7 @@ void setup() {
       displayPrefs.getUChar("brightness", board::defaultBrightness);
   if (savedBrightness >= 1 && savedBrightness <= 100)
     brightness = savedBrightness;
+  savedQuota = displayPrefs.getString("quota", "");
   inverted = displayPrefs.getBool("inverted", board::defaultInverted);
   lcd.invertDisplay(inverted);
   // On the classic ESP32 initialize the controller first, then allocate the
@@ -1275,11 +1603,17 @@ void setup() {
   bool linksReady = beginLinks() && beginFrames();
 #endif
   state = new DynamicJsonDocument(board::jsonCapacity);
+#ifdef BOARD_HAS_PSRAM
+  staging = new DynamicJsonDocument(board::jsonCapacity);
+#endif
   incoming = new DynamicJsonDocument(1024);
   bool displayReady =
       state->capacity() && incoming->capacity() && beginDisplay();
 #ifdef BOARD_HAS_PSRAM
   bool linksReady = displayReady && beginLinks();
+#endif
+#ifdef BOARD_HAS_PSRAM
+  displayReady = displayReady && staging->capacity();
 #endif
   if (!linksReady || !displayReady) {
     ota::confirmBoot(false);
@@ -1321,6 +1655,7 @@ void loop() {
   if ((trustPage == List || trustPage == Forget) && now - trustSince > 90000)
     trustScreen(Closed);
   if (connected && now - received > 30000) {
+    saver = false;
     connected = false;
     page = Home;
     state->clear();
@@ -1331,6 +1666,23 @@ void loop() {
     uncertain = true;
     message("Verify in ORC");
   }
+  const bool idleScreen =
+      !down && !ota::active() && !waiting && trustPage == Closed && !sleeping;
+  if (idleScreen && !menuOpen && page == Home && connected && !saver &&
+      idle.canAnimate(now, lastInteraction)) {
+    saver = true;
+    dirty = true;
+  }
+#ifdef BUDDY_BATTERY
+  // USB host frames are reliable on a data cable. Battery voltage alone
+  // cannot distinguish a wall charger from a charged cell.
+  if (Serial.isPlugged())
+    unpluggedSince = now;
+  if (idleScreen && idle.canSleep(now, lastInteraction, unpluggedSince)) {
+    setSleeping(true);
+    batterySleep = true;
+  }
+#endif
   int16_t x, y;
   if (hasTouch && touch::read(x, y)) {
     layout.map(x, y);
@@ -1344,14 +1696,19 @@ void loop() {
       startY = -100;
   } else if (down) {
     down = false;
-    if (sleeping)
+    lastInteraction = now;
+    if (saver) {
+      saver = false;
+      dirty = true;
+    } else if (sleeping)
       setSleeping(false);
     else if (startY >= 0 && now - pressed >= 25)
       tap(startX, startY, now - pressed);
   }
   if (!sleeping &&
       (dirty ||
-       now - drawn >= (page == Home || down || toast.length() ? 75 : 1000)))
+       now - drawn >=
+           (saver || !connected || down || toast.length() ? 75 : 1000)))
     draw();
   delay(5);
 }

@@ -4,7 +4,7 @@ Review [ORC](https://github.com/niradler/orc) notifications and answer requests 
 
 ## Choose your board
 
-All three profiles share the same Home, Inbox, Feed and confirmation screens. Choose the firmware by board and LCD controller. The number of USB sockets is only a clue.
+All three profiles share the same usage, session, notification and request screens. Choose the firmware by board and LCD controller. The number of USB sockets is only a clue.
 
 | Board | PlatformIO environment | Connection | Display defaults |
 | --- | --- | --- | --- |
@@ -34,7 +34,13 @@ Connect Buddy by USB and run `bun run buddy --list-ports`. Replace `COM3` with t
 bun run buddy --device COM3
 ```
 
-The display shows live session counts, active work, daily token usage and alerts. Tap **Inbox** to review an item. Tap **Feed** to review notifications and mark one read. The badge shows the total unread count. Buddy puts unread items first within the latest 50 notifications. Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. Firmware can detect the audio driver but cannot tell if a speaker is attached. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
+Tap the usage card on Home to see up to eight subscription windows. **Plans** lists every available percentage plus accounts that are signed out or unavailable. Tap a row to remember it across restarts. If ORC has no quota data, Home shows daily tokens instead. Tap the session counts to browse up to ten sessions, with waiting and working sessions first. The rightmost count is today's token total.
+
+**Requests** opens pending decisions. **Notifications** shows unread items first within the latest 50. Tap **Review request** on a linked notification to review and answer the pending request. Other unread notifications offer **Mark read**.
+
+After 20 quiet minutes on Home, the bot and rotating ORC mark appear. Work, pending requests, unread or new notifications and taps keep Home awake or bring it back. Without a USB data host, Freenove turns the backlight off after two minutes without touch, even on a charge-only cable. Tap once to wake. The bridge stays connected.
+
+Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. Firmware can detect the audio driver but cannot tell if a speaker is attached. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
 
 ## Device settings
 
@@ -66,11 +72,11 @@ For Bluetooth, pair first and run `python radio.py --ble --bridge bun bridge/dem
 
 ## Answer a request
 
-1. Open **Inbox**. Use **Next** and **Prev** to move between requests.
+1. Open **Requests**. Use **Next** and **Prev** to move between requests.
 2. If **Read more** appears, tap through every page. Rotating the screen restarts the review. For a permission, check the action and choose **Allow** or **Deny**. For a single-choice question, use **>** to cycle through options and tap the one you want.
 3. Check the confirmation screen. Hold the action for one second and release. Wait for **Saved in ORC**. **Waiting for ORC** means your response is still pending. If you see **Verify in ORC** or **Check ORC**, check the original request there. Buddy blocks repeat submissions while the item remains on screen.
 
-Text that cannot be shown completely, complex actions, free text, multiple selections and native terminal waits require review in ORC. Secret questions stay off the device. Commands and notifications may still contain sensitive text. Anyone holding a paired Buddy can act on displayed requests. Keep the device and its USB connection trusted. Restrict a bridge with `--project <id>` to avoid showing unrelated work. Account-wide token usage is hidden in this mode.
+Text that cannot be shown completely, complex actions, free text, multiple selections and native terminal waits require review in ORC. Secret questions stay off the device. Commands and notifications may still contain sensitive text. Anyone holding a paired Buddy can act on displayed requests. Keep the device and its USB connection trusted. Restrict a bridge with `--project <id>` to avoid showing unrelated work. Account-wide token usage and subscription limits are hidden in this mode.
 
 ## Wireless pairing
 
@@ -83,7 +89,11 @@ Stop any running bridge first. Keep only the target Buddy powered during Bluetoo
 3. Check that the name and all six digits match on both screens. If anything differs or you didn't start pairing, tap **Deny**. If they match, hold **Allow** for one second and release within a minute.
 4. Wait for **Trusted** in the terminal. Run `python radio.py --ble --check` to check the connection, then `python radio.py --ble` to keep the feed live.
 
-Buddy remembers up to four computers. Reconnecting uses the existing entry. A computer paired by USB appears as **USB computer**. Stop the previous bridge before switching computers. Tap **ORC ☰** → **Pairing**, select a computer and hold **Forget** to revoke access. If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
+Buddy remembers up to four computers. Reconnecting uses the same entry. A legacy **USB computer** entry learns the computer name on its next authenticated wireless feed when the name is unique. Plugging a cable in does not pair a computer.
+
+On Freenove, open **ORC ☰** → **Pairing** to see names and connection status. The active computer is highlighted. Tap a name to switch when its next valid snapshot arrives. Keep using the current feed while the other computer is offline. Tap **Cancel** on the waiting row to stay on the current computer. Tap **…** and hold **Forget** to revoke access. On CYD, stop the previous bridge before switching and tap the name to open **Forget**.
+
+If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
 
 The adapter keeps one device key per user in `~/.orc/buddy.key`. Keep it private. To switch devices, use `--replace` with `--pair-ble`. This replaces the local key after verification. Forget the computer on the previous device separately.
 
@@ -101,7 +111,7 @@ On **CYD**, saving a network restarts Buddy in Wi-Fi mode. Read its IP on Home a
 
 For automatic recovery on a trusted network with Freenove, run `python radio.py --ble --fallback-wifi <device-ip>`. The bridge starts on Bluetooth. After a disconnect or timeout it tries the other link, authenticates again and stays on the working link. It never retries a tap across connections. Check ORC before repeating an interrupted decision. Bluetooth discovery and timeouts can take tens of seconds. Use Wi-Fi directly if Bluetooth is unreliable.
 
-Use one bridge at a time. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
+Use one bridge per trusted computer on Freenove and only one bridge at a time on CYD. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
 
 ### Update firmware over the air
 

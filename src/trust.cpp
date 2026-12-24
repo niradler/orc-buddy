@@ -131,6 +131,21 @@ const uint8_t *keyAt(int i) {
 String nameAt(int i) {
   return keyAt(i) ? String(records.slots[i].label) : String();
 }
+// Only replace the legacy placeholder; a user-chosen pairing name wins.
+void learnComputerName(int index, const char *name) {
+  if (!name || nameAt(index) != "USB computer" || !*name || strlen(name) > 24)
+    return;
+  for (const char *c = name; *c; ++c)
+    if (!isalnum((unsigned char)*c) && *c != ' ' && *c != '_' && *c != '-' &&
+        *c != '.')
+      return;
+  for (int i = 0; i < capacity; ++i)
+    if (nameAt(i).equalsIgnoreCase(name))
+      return;
+  Store next = records;
+  strcpy(next.slots[index].label, name);
+  save(next);
+}
 int freeSlot() {
   for (int i = 0; i < capacity; i++)
     if (!keyAt(i))

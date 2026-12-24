@@ -19,6 +19,10 @@ Each snapshot carries `v`, Unix seconds `t`, `mood`, `sessions`, `needs_you`, `r
 {"cmd":"respond","id":"request-id","version":1,"decision":"deny","seq":42}
 ```
 
+Dashboard extensions are optional on v1. `computer` is the short hostname (24 characters maximum), used only to replace a generic USB label on an authenticated wireless connection. `limits` has up to eight rows with `provider`, `window`, whole percentage `used` and Unix reset seconds `reset`. Unknown values are null. A missing reading can have status `signed_out` or `unavailable`. The bridge skips account usage in project mode and polls quotas independently at most once a minute. `activity` holds at most ten session summaries with `name`, `agent`, `state` and `tokens`. `latest` is the newest notification time in Unix seconds, or zero. A notification's optional `request` points to a visible pending versioned request. Always review that request before acting.
+
+On Freenove a snapshot acknowledgment with `standby: true` keeps a secondary bridge connected without displaying its feed. Replies use the sending connection. User decisions go only to the displayed feed. The device switches when the selected computer supplies a valid snapshot outside review and pending actions. A live USB snapshot feed takes precedence. A USB status check leaves the wireless owner intact.
+
 For a durable request, echo its `version` on `respond` or `answer`. The bridge rejects mismatches and submits the reviewed version to ORC. If ORC rejects an outdated request, refresh the inbox before making a new decision. Live chat requests can omit the version.
 
 Other commands are `answer` with `id` and `choice`, `read` with `id`, and `ping`. The bridge responds with `ack` naming the command and a boolean `ok`. For `respond`, `answer` and `read`, it echoes the optional nonzero 32-bit unsigned `seq` number. Update the bridge before the firmware so each confirmation can be matched to its action. Chat requests use `chat:<runId>:<requestId>`. A device must never act on a display-only item.
@@ -28,6 +32,8 @@ Other commands are `answer` with `id` and `choice`, `read` with `id`, and `ping`
 The status field `menu_open` is true while Settings covers the underlying `screen`. Check both `menu_open` and `trust_screen` before treating Home as idle. Opening Settings cancels confirmation and resets the current review. A pending response stays visible until it resolves.
 
 USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `wifi`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. All current profiles report `wireless: true` for Bluetooth. All boards support `wifi` and `audio`. The `audio` flag indicates driver initialization. Only Freenove reports battery measurements. On CYD, `concurrent_radios` is false. `ble_active` indicates the current Bluetooth mode, `wifi_saved` means a network is configured, and a nonempty `ip` indicates station association. Saving credentials over authenticated BLE restarts CYD in Wi-Fi mode. Use the Pairing menu to return to BLE without network access.
+
+Status includes zero-based `active_pc` and `pending_pc` (−1 for none), `saver`, `battery_sleep` and on Freenove `usb_host`. USB also reports `named_pc`, `plans`, optional `usage_pct`, and counts `sessions`, `requests`, `notifications` for the displayed snapshot. No names or request contents are included. Screen numbers are Home 0, Requests 1, Notifications 2, Confirm 3, Sessions 4 and Plans 5.
 
 ### Compact radio frames
 

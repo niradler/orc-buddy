@@ -44,8 +44,8 @@ constexpr bool concurrentRadios = false;
 constexpr int colorDepth = 4;
 constexpr int displayStrips = 4;
 constexpr int serialTxBytes = 512;
-// USB and BLE parse strings in place. The v1 schema needs under 900
-// array/object slots.
+// USB and BLE parse strings in place. The dashboard and full v1 queues
+// fit within 1024 array/object slots.
 constexpr int jsonCapacity = 16384;
 #endif
 } // namespace board

@@ -29,3 +29,14 @@ bool pairingOpen();
 bool decidePairing(bool allow);
 bool revokeComputer(int index);
 int connectedComputer();
+
+int pendingComputer();
+void selectComputer(int index);
+const char *computerTransport(int index);
+int inboundComputer();
+bool acceptFeed(Link link);
+void commitFeed(Link link);
+
+void standbyFeed();
+bool canChangeComputer();
+bool acceptsControl();
