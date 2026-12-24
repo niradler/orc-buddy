@@ -53,6 +53,7 @@ def verify(port, board, both, bench):
         row = exchange(port, "status")
         require(
             row["screen"] == row["trust_screen"] == 0
+            and not row["menu_open"]
             and not row["waiting"]
             and not row["sleeping"],
             "Return to idle Home first",

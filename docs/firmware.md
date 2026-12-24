@@ -26,7 +26,7 @@ bun run demo COM3
 
 The optional check requires pyserial. It verifies the local build and the running profile, rotates from idle Home and restores the layout. Check upload hashes, then test **Inbox** and **Feed** with the offline demo. Stop the demo before running the [USB bridge](../README.md#connect-to-orc).
 
-Tap **ORC** to rotate. On CYD Home, hold **ORC** for one second to switch between normal and inverted colors. The preference survives restarts and firmware updates. If the display is blank or distorted, verify the panel and wiring before changing profiles. Both CYD profiles use the same MCU and a successful upload cannot distinguish them.
+Tap **ORC ☰** to open [Settings](../README.md#device-settings). Choose **Rotate** or **Invert colors** and tap **Back** when finished. Both preferences survive restarts and firmware updates. If the display is blank or distorted, verify the panel and wiring before changing profiles. Both CYD profiles use the same MCU and a successful upload cannot distinguish them.
 
 ## Install a Freenove release bundle
 

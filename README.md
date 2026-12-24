@@ -34,7 +34,13 @@ bun run buddy --device COM3
 
 The display shows live session counts, active work, daily token usage and alerts. Tap **Inbox** to review an item. Tap **Feed** to review notifications and mark one read. The badge shows the total unread count. Buddy puts unread items first within the latest 50 notifications. On Freenove, Buddy starts muted. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
 
-Tap **ORC** in the top left to switch between portrait and landscape, even when offline. Buddy remembers the layout after a restart. On CYD, hold **ORC** for one second on Home to toggle and save color inversion. Turning the display during confirmation cancels the selection. Review the request again to send a response.
+## Device settings
+
+Tap **ORC ☰** in the top left to open **Settings**, even when offline. Tap **Back** to close it. Opening Settings cancels an unfinished confirmation and restarts the request review. If a response is being sent, wait for its result first.
+
+- **Rotate** switches between portrait and landscape. **Invert colors** toggles the panel colors. Buddy remembers both settings after a restart.
+- Use **−** and **+** to adjust **Brightness** for the current session. **Sleep** turns the screen off. Tap the screen to wake it.
+- On Freenove, **Pairing** opens the trusted computer list. The USB-only CYD profiles omit this option.
 
 ## Build firmware from source
 
@@ -70,12 +76,12 @@ Stop any running bridge first. From the `orc-buddy` checkout, use Python 3.11 or
 
 ### Trust a computer over Bluetooth
 
-1. Hold **ORC** for a second and release. Tap **Add PC** in **Trusted computers**. You have 90 seconds to start pairing.
+1. Tap **ORC ☰** → **Pairing** → **Add PC**. You have 90 seconds to start pairing.
 2. On the new computer, run `python radio.py --pair-ble --name "Studio laptop"`. Give each computer a distinct name.
 3. Check that the name and all six digits match on both screens. If anything differs or you didn't start pairing, tap **Deny**. If they match, hold **Allow** for one second and release within a minute.
 4. Wait for **Trusted** in the terminal. Run `python radio.py --ble --check` to check the connection, then `python radio.py --ble` to keep the feed live.
 
-Buddy remembers up to four computers. Stop the previous bridge before switching computers. Hold **ORC**, tap a computer and hold **Forget** to revoke its access. If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
+Buddy remembers up to four computers. Stop the previous bridge before switching computers. Tap **ORC ☰** → **Pairing**, select a computer and hold **Forget** to revoke access. If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
 
 The adapter keeps one device key per user in `~/.orc/buddy.key`. Keep it private. To switch devices, use `--replace` with `--pair-ble`. This replaces the local key after verification. Forget the computer on the previous device separately.
 

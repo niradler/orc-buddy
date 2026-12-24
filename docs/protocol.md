@@ -25,6 +25,8 @@ Other commands are `answer` with `id` and `choice`, `read` with `id`, and `ping`
 
 ## Device profiles
 
+The status field `menu_open` is true while Settings covers the underlying `screen`. Check both `menu_open` and `trust_screen` before treating Home as idle. Opening Settings cancels confirmation and resets the current review. A pending response stays visible until it resolves.
+
 USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. USB-only boards reject pairing, network and sound controls.
 
 Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The existing `brightness` control accepts an integer from 1 to 100 for the current boot. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.

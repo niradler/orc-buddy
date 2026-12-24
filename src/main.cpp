@@ -28,6 +28,10 @@ DynamicJsonDocument *state, *incoming;
 Link active = USB;
 enum Screen { Home, Inbox, Activity, Confirm };
 Screen page = Home;
+bool menuOpen = false;
+int brightness = board::defaultBrightness;
+bool sleeping = false;
+bool inverted = board::defaultInverted;
 enum TrustPage { Closed, List, Pair, Compare, Forget };
 TrustPage trustPage = Closed;
 int selectedPC = -1;
@@ -53,6 +57,30 @@ struct Layout {
     }
   }
 } layout{false};
+
+struct MenuButton {
+  int x, y, width;
+  bool contains(int px, int py) const {
+    return px >= x && px < x + width && py >= y && py < y + 41;
+  }
+};
+
+// Drawing and touch dispatch use the same rectangles after every rotation.
+struct SettingsLayout {
+  MenuButton back, rotate, invert, dimmer, brighter, sleep, pairing;
+};
+SettingsLayout settingsLayout() {
+  const int w = layout.width(), bottom = layout.nav();
+  const int step = layout.wide ? 45 : 66;
+  const int split = layout.half() - 13;
+  return {{10, 6, 72},
+          {10, bottom - 3 * step, w - 20},
+          {10, bottom - 2 * step, w - 20},
+          {10, bottom - step, 48},
+          {w - 58, bottom - step, 48},
+          {10, bottom, board::wireless ? split : w - 20},
+          {layout.half() + 3, bottom, split}};
+}
 // The small sprite stores palette indices. Full-color targets draw RGB565
 // directly.
 constexpr uint16_t palette[] = {0x0863, 0x1106, 0xc65b, 0xffff, 0x4f79, 0x655f,
@@ -443,6 +471,7 @@ void details() {
   }
 }
 void trustScreen(TrustPage next) {
+  menuOpen = false;
   trustPage = next;
   trustSince = millis();
   dirty = true;
@@ -450,7 +479,7 @@ void trustScreen(TrustPage next) {
   toast = "";
   page = Home;
   requestCopy = "";
-  safe = false;
+  restartReview();
 }
 void clearFeed() {
   connected = false;
@@ -516,8 +545,10 @@ void drawTrust() {
 void trustTap(int x, int y, uint32_t duration) {
   int half = layout.half(), nav = layout.nav();
   if (trustPage == List && y >= 65 && y < nav) {
-    int i = (y - 65) / (layout.wide ? 30 : 44);
-    if (trust::keyAt(i)) {
+    int step = layout.wide ? 30 : 44;
+    int i = (y - 65) / step;
+    if (x >= 10 && x < layout.width() - 10 && (y - 65) % step < step - 4 &&
+        trust::keyAt(i)) {
       selectedPC = i;
       trustScreen(Forget);
     }
@@ -526,9 +557,10 @@ void trustTap(int x, int y, uint32_t duration) {
   if (y < nav || y >= nav + 41 || x < 10 || x >= layout.width() - 10)
     return;
   if (trustPage == List) {
-    if (x < half)
+    if (x < half - 3) {
       trustScreen(Closed);
-    else if (trust::freeSlot() >= 0) {
+      menuOpen = true;
+    } else if (x >= half + 3 && trust::freeSlot() >= 0) {
       openPairing();
       clearFeed();
       trustScreen(Pair);
@@ -558,21 +590,35 @@ void trustTap(int x, int y, uint32_t duration) {
   }
 }
 #endif
-void draw() {
-  canvas.fillSprite(bg);
-#ifdef BUDDY_WIRELESS
-  if (trustPage != Closed) {
-    drawTrust();
-    canvas.pushSprite(0, 0);
-    drawn = millis();
-    dirty = false;
-    return;
-  }
-#endif
+void drawSettings() {
+  const auto m = settingsLayout();
+  const int w = layout.width(), mid = layout.half();
+  auto action = [](const MenuButton &b, const char *label) {
+    button(label, b.x, b.y, b.width);
+  };
+  auto setting = [](const MenuButton &b, const char *label, const char *value) {
+    box(b.x, b.y, b.width, 41, panel);
+    text(label, b.x + 12, b.y + 20, white, bodyFont, ML_DATUM);
+    text(value, b.x + b.width - 12, b.y + 20, mint, bodyFont, MR_DATUM);
+  };
+  action(m.back, "Back");
+  text("Settings", w - 12, 26, white, 4, MR_DATUM);
+  setting(m.rotate, "Rotate", layout.wide ? "Landscape" : "Portrait");
+  setting(m.invert, "Invert colors", inverted ? "On" : "Off");
+  action(m.dimmer, "-");
+  action(m.brighter, "+");
+  text("Brightness", mid, m.dimmer.y + 10, dim);
+  text(String(brightness) + "%", mid, m.dimmer.y + 30, mint, bodyFont);
+  action(m.sleep, "Sleep");
+  if (board::wireless)
+    action(m.pairing, "Pairing");
+}
+
+void drawDashboard() {
   box(5, 3, 56, 28, panel, 7);
   text("ORC", 10, 17, white, 2, ML_DATUM);
-  canvas.drawRoundRect(39, 10, 10, 15, 2, mint);
-  canvas.drawRoundRect(42, 15, 15, 10, 2, mint);
+  for (int y : {11, 16, 21})
+    canvas.fillRect(41, y, 14, 2, mint);
   bool compactBar = layout.wide && page != Home;
   if (!compactBar) {
     canvas.fillCircle(70, 17, 3, connected ? mint : dim);
@@ -605,6 +651,17 @@ void draw() {
     } else
       toast = "";
   }
+}
+void draw() {
+  canvas.fillSprite(bg);
+  if (menuOpen)
+    drawSettings();
+#ifdef BUDDY_WIRELESS
+  else if (trustPage != Closed)
+    drawTrust();
+#endif
+  else
+    drawDashboard();
   canvas.pushSprite(0, 0);
   drawn = millis();
   dirty = false;
@@ -646,10 +703,6 @@ void sendCommand(String cmd, String id) {
   draw();
   reply(active, out);
 }
-int brightness = board::defaultBrightness;
-bool sleeping = false;
-bool inverted = board::defaultInverted;
-
 bool setInverted(bool value) {
   if (inverted == value)
     return true;
@@ -676,6 +729,7 @@ void rotateDisplay(bool wide) {
 void setSleeping(bool value) {
   sleeping = value;
   if (value) {
+    menuOpen = false;
     page = Home;
     requestCopy = "";
     safe = false;
@@ -683,6 +737,27 @@ void setSleeping(bool value) {
   }
   dirty = true;
   backlight();
+}
+void settingsTap(int x, int y) {
+  const auto m = settingsLayout();
+  if (m.back.contains(x, y)) {
+    menuOpen = false;
+  } else if (m.rotate.contains(x, y)) {
+    rotateDisplay(!layout.wide);
+  } else if (m.invert.contains(x, y)) {
+    if (!setInverted(!inverted)) {
+      menuOpen = false;
+      message("Save failed");
+    }
+  } else if (m.dimmer.contains(x, y) || m.brighter.contains(x, y)) {
+    brightness =
+        constrain(brightness + (m.dimmer.contains(x, y) ? -10 : 10), 1, 100);
+    backlight();
+  } else if (m.sleep.contains(x, y)) {
+    setSleeping(true);
+  } else if (board::wireless && m.pairing.contains(x, y)) {
+    trustScreen(List);
+  }
 }
 bool control(JsonObjectConst d) {
   const char *field = d["field"] | "";
@@ -725,6 +800,10 @@ bool control(JsonObjectConst d) {
 }
 void tap(int x, int y, uint32_t duration) {
   dirty = true;
+  if (menuOpen) {
+    settingsTap(x, y);
+    return;
+  }
 #ifdef BUDDY_WIRELESS
   if (trustPage != Closed) {
     trustTap(x, y, duration);
@@ -732,14 +811,13 @@ void tap(int x, int y, uint32_t duration) {
   }
 #endif
   if (y < 34 && x < 64) {
-    if (duration >= 1000 && !waiting) {
-      if (board::wireless)
-        trustScreen(List);
-      else if (page == Home)
-        message(setInverted(!inverted) ? "Colors changed" : "Save failed");
+    if (waiting)
       return;
-    }
-    rotateDisplay(!layout.wide);
+    if (page == Confirm)
+      page = Inbox;
+    restartReview();
+    requestCopy = "";
+    menuOpen = true;
     return;
   }
   const int action = layout.actions(), nav = layout.nav();
@@ -897,6 +975,7 @@ static void handleMessage(Link link) {
     s["live"] = connected;
     s["link"] = linkName(active);
     s["screen"] = int(page);
+    s["menu_open"] = menuOpen;
 #ifdef BUDDY_BENCH
     s["more"] = page == Inbox && nextOffset > reviewOffset;
     s["reviewed"] = page == Inbox && safe;
