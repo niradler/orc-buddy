@@ -16,7 +16,7 @@ Read only the relevant section. Run commands from the repo root.
 
 ## Board checks
 
-Identify the actual port with `pio device list` and `bun run buddy --list-ports`. Check wiring in `platformio.ini` and `src/board.h`, preserve unfamiliar firmware, close serial clients. Flash only the intended device with `pio run -e <board> -t upload --upload-port <port>`. Confirm upload hash. Monitor separately at 115200. Correlate uptime with resets and serial open/close.
+For an authorized firmware update, follow [Firmware updates](#firmware-updates) to choose USB or OTA. For USB, identify the actual port with `pio device list` and `bun run buddy --list-ports`. Check wiring in `platformio.ini` and `src/board.h`, preserve unfamiliar firmware, close serial clients. Flash only the intended device with `pio run -e <board> -t upload --upload-port <port>`. Confirm upload hash. Monitor separately at 115200. Correlate uptime with resets and serial open/close.
 
 ```sh
 python .agents/skills/buddy-device/scripts/check.py --board <board> --port <port> --both
@@ -36,4 +36,8 @@ On an offline CYD bench build, run `python .agents/skills/buddy-device/scripts/e
 
 ## Firmware updates
 
-Verify both app slots and the exact production image tag for each environment. Refuse bench, mismatched, damaged and oversized files. Use only the existing authenticated connection, test denial, short hold, interruption and successful boot into the opposite slot. Keep test credentials separate from production. State whether the transfer used physical Wi-Fi, BLE, TCP loopback or a host fixture. Leave the board on production firmware, muted. Report features omitted on each hardware profile and any unverified behavior.
+1. Prefer USB for the identified target when a data cable is present. Use USB for first install, recovery, partitions and bench builds. A busy port or a different USB adapter does not establish that the target is disconnected.
+2. Without a USB data connection, use [paired OTA](../../../README.md#update-firmware-over-the-air). Prefer the known Wi-Fi address when reachable, otherwise use active BLE with only the intended Buddy in range. Stop competing bridges and wait for offline Home. Run `python radio.py --wifi <device-ip> --check` or `python radio.py --ble --check`. Stop if the target is ambiguous, the board differs or `ota_size` is missing or zero. Preserve existing trust and network settings.
+3. Record `board`, `app_slot` and uptime. Build `pio run -e <board>` with bench flags unset. Run `python .agents/skills/buddy-device/scripts/check.py --board <board>` to validate the local production image. With the same transport, replace `--check` with `--update .pio/build/<board>/firmware.bin`. Never send a bench build, bootloader, partition table or combined image over OTA.
+4. The person at the board must match the board name and 12 hash characters and hold Install for one second. Never simulate this in production. After restart, run the same transport check again. Verify the expected profile, the opposite app slot and `updating: false`. If the transfer stops, check the running slot before any retry. Never retry automatically.
+5. For update development, exercise denial, short hold, interruption and boot into the opposite slot with isolated fixtures. Distinguish physical Wi-Fi, BLE, TCP loopback and host tests in the handoff. Leave the board on production firmware, muted. List missing features by profile and unverified behavior.

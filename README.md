@@ -14,6 +14,8 @@ All three profiles share the same Home, Inbox, Feed and confirmation screens. Ch
 
 The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch. All boards support USB, Bluetooth, Wi-Fi and the same sound controls. CYD uses one radio at a time. Freenove has capacitive touch, battery readings and concurrent radios. All three profiles support [Bluetooth Low Energy (BLE) pairing](#trust-a-computer-over-bluetooth) and automatic Bluetooth startup on Windows.
 
+**Updating a Buddy you already use?** Use [USB](#build-firmware-from-source) when a data cable connects it to the computer. Without a data cable, [update over the air](#update-firmware-over-the-air) using its paired Wi-Fi or Bluetooth connection. First installation and recovery require USB.
+
 1. Get the [source checkout](#build-firmware-from-source) and [flash the matching firmware](docs/firmware.md). The Freenove release bundle is for `fnk0104b` only.
 2. Run `bun install --frozen-lockfile`, then `bun run buddy --list-ports` to find the board.
 3. [Try the offline demo](#try-a-safe-demo) or [connect to ORC](#connect-to-orc).
@@ -44,7 +46,7 @@ Tap **ORC ☰** in the top left to open **Settings**, even when offline. Tap **B
 
 ## Build firmware from source
 
-Back up the board first. Install PlatformIO Core and update the bridge and firmware together. This example targets the ILI9341 CYD on COM3. Replace `cyd` in both commands with your [board's environment](#choose-your-board) and `COM3` with the verified port.
+Install PlatformIO Core and keep the bridge and firmware on matching versions. For a first install, back up any existing firmware you need to keep. Stop the bridge and serial monitor before flashing. This USB example targets the ILI9341 CYD on COM3. Substitute your [board environment](#choose-your-board) and verified port. If the target is already running Buddy and has no USB data connection, follow the [OTA instructions](#update-firmware-over-the-air) instead.
 
 ```sh
 git clone https://github.com/niradler/orc-buddy.git
@@ -103,18 +105,21 @@ Use one bridge at a time. The adapter authenticates Buddy before launching `brid
 
 ### Update firmware over the air
 
-Install the OTA-capable firmware once by [USB](docs/firmware.md) and pair the board. After that, use an application image you built from trusted source. Stop any running bridge and wait for offline Home. Keep Buddy powered until it restarts.
+Use OTA when there is no USB data cable. Keep Buddy powered and stop any running bridge, including the background bridge. Wait for the display to return to offline Home. The board must already have OTA-capable firmware and this computer must be [paired](#trust-a-computer-over-bluetooth). Install the [radio dependencies](#wireless-pairing) first.
 
-For a CYD with an ST7789 panel in Wi-Fi mode, replace the example address with the address on Home.
+1. **Identify the target.** Use Wi-Fi if Buddy shows a reachable IP address. Otherwise use BLE if Buddy is in Bluetooth mode. On CYD, [switch radios](#connect-over-wi-fi) if needed. Keep only the intended Buddy in range for BLE discovery.
+2. **Check the running firmware.** Run the matching `--check` command below. Confirm `board`, note `app_slot` and check that `ota_size` is positive. If OTA support is missing, install the current firmware over USB first.
+3. **Build from trusted source.** For a board reporting `cyd-st7789`, run `pio run -e cyd-st7789`. Substitute the exact reported [board environment](#choose-your-board) in the build and file path. Use only the production `firmware.bin` for that profile.
+4. **Send the update.** Choose one row. Replace the example IP with the address on Buddy.
 
-```sh
-pio run -e cyd-st7789
-python radio.py --wifi 192.0.2.10 --update .pio/build/cyd-st7789/firmware.bin
-```
+| Connection | Check before and after | Install |
+| --- | --- | --- |
+| Wi-Fi | `python radio.py --wifi 192.0.2.10 --check` | `python radio.py --wifi 192.0.2.10 --update .pio/build/cyd-st7789/firmware.bin` |
+| Bluetooth | `python radio.py --ble --check` | `python radio.py --ble --update .pio/build/cyd-st7789/firmware.bin` |
 
-For Bluetooth use `--ble` in place of `--wifi <device-ip>`. Large transfers can take much longer over BLE. Choose the matching [board environment](#choose-your-board) in both commands. Use the production `firmware.bin` alone. Bootloaders, partition tables, combined flash images and bench builds are unsuitable.
+Match the board name and all 12 hash characters on the display and in the terminal. If they match, hold **Install** for one second within a minute. Otherwise tap **Cancel**. BLE can take several minutes. Keep power connected through the restart.
 
-Match the 12 characters on Buddy and the terminal. Hold **Install** for a second to approve, or tap **Cancel**. An update writes the inactive app slot. An incomplete transfer leaves the running firmware selected. After reboot, use `--check` over the same transport and verify the board before starting the bridge again. Keep USB available for recovery. The paired link and image hash protect the transfer. They cannot establish who published the file.
+Run the same check again, using the new IP if it changed. Confirm the same board, the other app slot and `updating: false` before restarting the bridge. An interrupted write leaves the original slot selected. If the final acknowledgement is lost, check which slot booted before doing anything else. Use [USB recovery](docs/firmware.md#build-and-flash-from-source) if neither paired connection works.
 
 ### Start automatically on Windows
 

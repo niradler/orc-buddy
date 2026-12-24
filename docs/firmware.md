@@ -14,6 +14,16 @@ Freenove uses the ES8311, supports both radios together and measures battery vol
 
 Both CYDs start with Bluetooth and switch to Wi-Fi after [network setup](../README.md#connect-over-wi-fi). Switching radios in **ORC → Pairing** restarts the board. USB stays available in either mode. Both CYD builds draw a 16-color screen in four strips and parse USB, Bluetooth and Wi-Fi frames in place. This leaves room for a complete 64 KiB inbox without PSRAM. Tap **ORC** then **Pairing** to [trust a computer over Bluetooth](../README.md#trust-a-computer-over-bluetooth). Use a stylus or steady pressure on its resistive screen.
 
+## Choose the update connection
+
+| Situation | Update path |
+| --- | --- |
+| First install, recovery, partition change or bench build | Use a USB data cable and the correct board profile. |
+| Existing Buddy connected by USB | Use the verified serial port and the PlatformIO upload command below. |
+| Existing Buddy without a data cable | Use [paired OTA](../README.md#update-firmware-over-the-air) over Wi-Fi if reachable, otherwise over active BLE. |
+
+For OTA, verify the running profile and inactive slot capacity before sending the production app. Keep the bootloader, partition table and combined flash images out of the OTA command. The paired connection authenticates the computer. The hash verifies the file transfer. Only install images you trust.
+
 ## Build and flash from source
 
 Flashing replaces existing software. Back up the complete flash privately. Stop serial monitors and bridges. Use a data cable, check the USB port and select just one environment. If two adapters look identical, connect them one at a time. Run these commands in the checkout with PlatformIO Core installed. Replace `COM3` and `cyd` throughout with your port and environment.
@@ -47,7 +57,7 @@ python -m esptool --chip esp32s3 --port COM3 flash_id
 python -m esptool --chip esp32s3 --port COM3 write_flash 0x0 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 firmware.bin
 ```
 
-**Update an existing Buddy** with this same partition layout and the default app slot by writing only the application. Keep the current bridge and firmware on matching versions.
+**Application-only USB update for Freenove.** The command below assumes the same partition layout and `app0` selected. OTA alternates slots. If `app1` is selected or the current slot is unknown, use the [PlatformIO USB procedure](#build-and-flash-from-source) instead. Keep the bridge and firmware on matching versions.
 
 ```sh
 python -m esptool --chip esp32s3 --port COM3 write_flash 0x10000 firmware.bin
