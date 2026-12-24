@@ -259,10 +259,12 @@ bool pairDevice(JsonObjectConst config) {
   prefs.putString("pass", password);
   return true;
 }
-void beginLinks() {
+bool beginLinks() {
   prefs.begin("orc-buddy", false);
   trust::begin(prefs);
   queue = xQueueCreate(32, sizeof(Packet));
+  if (!queue)
+    return false;
   NimBLEDevice::init("ORC Buddy");
   auto *s = NimBLEDevice::createServer();
   s->setCallbacks(&callbacks, false);
@@ -283,7 +285,7 @@ void beginLinks() {
   if (record.length()) {
     StaticJsonDocument<1024> network;
     if (deserializeJson(network, record))
-      return;
+      return true;
     name = network["ssid"].as<String>();
     password = network["pass"].as<String>();
   }
@@ -294,6 +296,7 @@ void beginLinks() {
     WiFi.begin(name.c_str(), password.c_str());
     server.begin();
   }
+  return true;
 }
 void reply(Link link, const String &line) {
   if (link == USB) {

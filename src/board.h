@@ -1,16 +1,53 @@
 #pragma once
 
-// Freenove FNK0104B (2.8" ILI9341 touch). Display pins live in platformio.ini
-// (TFT_eSPI).
+// TFT_eSPI needs its wiring and driver flags in platformio.ini.
+constexpr int SCREEN_W = TFT_WIDTH;
+constexpr int SCREEN_H = TFT_HEIGHT;
+static_assert(SCREEN_W == 240 && SCREEN_H == 320, "Unsupported Buddy layout");
 
-constexpr int PIN_RGB_LED = 42; // WS2812, single pixel
-constexpr int PIN_BOOT_BTN = 0; // active low
-constexpr int PIN_BAT_ADC = 9;  // 1:2 divider
-
+#if defined(BUDDY_FNK0104B)
+#define BUDDY_WIRELESS
+#define BUDDY_ES8311
+#define BUDDY_BATTERY
+constexpr int DEFAULT_BRIGHTNESS = 100;
+constexpr int PIN_BAT_ADC = 9; // 1:2 divider
 constexpr int PIN_TOUCH_SDA = 16;
 constexpr int PIN_TOUCH_SCL = 15;
 constexpr int PIN_TOUCH_RST = 18;
 constexpr int PIN_TOUCH_INT = 17;
+#elif defined(BUDDY_CYD)
+constexpr int DEFAULT_BRIGHTNESS = 60;
+constexpr int PIN_TOUCH_CLK = 25;
+constexpr int PIN_TOUCH_MISO = 39;
+constexpr int PIN_TOUCH_MOSI = 32;
+constexpr int PIN_TOUCH_CS = 33;
+constexpr int PIN_TOUCH_INT = 36;
+#else
+#error Select a supported Buddy board in platformio.ini
+#endif
 
-constexpr int SCREEN_W = 240;
-constexpr int SCREEN_H = 320;
+namespace board {
+constexpr int defaultBrightness = DEFAULT_BRIGHTNESS;
+constexpr const char *name = BUDDY_BOARD;
+#ifdef BUDDY_WIRELESS
+constexpr bool wireless = true;
+#else
+constexpr bool wireless = false;
+#endif
+
+#ifdef TFT_INVERSION_ON
+constexpr bool defaultInverted = true;
+#else
+constexpr bool defaultInverted = false;
+#endif
+
+#ifdef BOARD_HAS_PSRAM
+constexpr int colorDepth = 16;
+constexpr int jsonCapacity = 131072;
+#else
+constexpr int colorDepth = 4;
+// USB parses strings in place. The v1 schema needs under 900 array/object
+// slots.
+constexpr int jsonCapacity = 16384;
+#endif
+} // namespace board

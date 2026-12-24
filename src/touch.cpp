@@ -10,8 +10,6 @@ namespace touch {
 constexpr uint8_t ADDR = 0x38;
 constexpr uint8_t REG_TD_STATUS = 0x02;
 constexpr uint8_t REG_CHIP_ID = 0xA3;
-constexpr uint8_t REG_POWER_MODE = 0xA5;
-constexpr uint8_t POWER_HIBERNATE = 0x03;
 
 static bool readRegs(uint8_t reg, uint8_t *buf, size_t len) {
   Wire.beginTransmission(ADDR);
@@ -57,13 +55,6 @@ bool read(int16_t &x, int16_t &y) {
   x = constrain(x, 0, SCREEN_W - 1);
   y = constrain(y, 0, SCREEN_H - 1);
   return true;
-}
-
-void sleep() {
-  Wire.beginTransmission(ADDR);
-  Wire.write(REG_POWER_MODE);
-  Wire.write(POWER_HIBERNATE);
-  Wire.endTransmission();
 }
 
 } // namespace touch
