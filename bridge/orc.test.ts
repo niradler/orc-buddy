@@ -36,3 +36,38 @@ test("rejects remote plaintext and credentials embedded in URLs", () => {
   ])
     expect(() => createBuddyApi({ baseUrl })).toThrow();
 });
+
+test("usage keeps provider windows and distinguishes signed out from zero", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      return Response.json({
+        accounts: [
+          { provider: "alibaba", status: "signed_out" },
+          {
+            provider: "claude",
+            name: "Claude Code",
+            status: "available",
+            windows: [
+              { label: "Daily", used_percent: 0, resets_at: "2026-01-01T00:00:00Z" },
+              { label: "Weekly", used_percent: 50.6, resets_at: null },
+            ],
+          },
+          { provider: "codex", status: "unavailable" },
+        ],
+      });
+    },
+  });
+  try {
+    const api = createBuddyApi({ baseUrl: server.url.origin });
+    expect(await api.quotas()).toEqual([
+      { provider: "Claude Code", window: "Daily", used: 0, reset: 1767225600 },
+      { provider: "Claude Code", window: "Weekly", used: 51, reset: null },
+      { provider: "alibaba", window: "", used: null, reset: null, status: "signed_out" },
+      { provider: "codex", window: "", used: null, reset: null, status: "unavailable" },
+    ]);
+  } finally {
+    server.stop(true);
+  }
+});

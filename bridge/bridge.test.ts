@@ -163,6 +163,7 @@ describe("runBridge", () => {
       humanRequests: [other, question],
       waiting: [],
     });
+    api.quotas = mock(async () => []);
     const bridge = await runBridge({ api, transport, projectId: "p1" });
     transport.emit({ cmd: "respond", id: "foreign", decision: "approve" });
     transport.emit({ cmd: "answer", id: "multi", choice: "A" });
@@ -172,6 +173,8 @@ describe("runBridge", () => {
     expect(calls.markRead).not.toHaveBeenCalled();
     expect(transport.sent.filter((x) => (x as { ok?: boolean }).ok === false)).toHaveLength(3);
     expect(bridge.snapshot()?.tokens_today).toBeNull();
+    expect(api.quotas).not.toHaveBeenCalled();
+    expect(bridge.snapshot()?.limits).toBeUndefined();
     await bridge.stop();
   });
   test("sends an initial snapshot and keepalives refresh t", async () => {

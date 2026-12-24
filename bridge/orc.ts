@@ -1,5 +1,6 @@
 import type { ApiResult } from "@orcai/sdk";
 import { createOrcClient } from "@orcai/sdk";
+import type { Quota } from "./protocol.js";
 import type { ChatPendingRequest } from "./snapshot.js";
 import type { HumanResponse } from "./types.js";
 
@@ -125,6 +126,35 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
     projects: async () => {
       const page = unwrap(await client.projects.list({ limit: 100 }));
       return page.projects.map((project) => ({ id: project.id, name: project.name }));
+    },
+    quotas: async (): Promise<Quota[]> => {
+      const { accounts } = unwrap(await client.usage.quotas());
+      const rows: Quota[] = [];
+      for (const account of accounts) {
+        const provider = (account.name?.trim() || account.provider).slice(0, 32);
+        const windows =
+          account.status === "available"
+            ? account.windows.filter((w) => Number.isFinite(w.used_percent))
+            : [];
+        if (!windows.length)
+          rows.push({
+            provider,
+            window: "",
+            used: null,
+            reset: null,
+            status: account.status === "signed_out" ? "signed_out" : "unavailable",
+          });
+        for (const w of windows) {
+          const reset = Date.parse(w.resets_at ?? "");
+          rows.push({
+            provider,
+            window: w.label.slice(0, 32),
+            used: Math.max(0, Math.min(100, Math.round(w.used_percent))),
+            reset: Number.isFinite(reset) && reset > 0 ? Math.floor(reset / 1000) : null,
+          });
+        }
+      }
+      return rows.sort((a, b) => Number(a.used == null) - Number(b.used == null)).slice(0, 8);
     },
     tokensToday: async (): Promise<number | null> => {
       const history = unwrap(await client.usage.history("7"));

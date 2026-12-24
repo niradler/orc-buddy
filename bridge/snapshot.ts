@@ -5,6 +5,7 @@ import {
   type BuddyMood,
   type BuddyNeedsYou,
   type BuddySnapshot,
+  type Quota,
 } from "./protocol.js";
 import type { HumanRequest } from "./types.js";
 
@@ -36,6 +37,8 @@ export type SnapshotInput = {
   projects: { id: string; name: string }[];
   unread: number;
   tokensToday: number | null;
+  limits?: Quota[];
+  computer?: string;
   /** Celebrate mood holds until this timestamp (ms) after a fresh completion. */
   celebrateUntil?: number;
 };
@@ -233,6 +236,7 @@ export function composeSnapshot(input: SnapshotInput): BuddySnapshot {
   else if ((input.celebrateUntil ?? 0) > now) mood = "celebrate";
 
   const isUnread = (n: OrcNotification) => n.read_at === null && n.dismissed_at === null;
+  const visibleRequests = needsYou.slice(0, 20);
   const recent = [...notifications]
     .sort((a, b) => Number(isUnread(b)) - Number(isUnread(a)) || b.created_at - a.created_at)
     .slice(0, Math.min(50, Math.max(6, input.unread)))
@@ -244,6 +248,11 @@ export function composeSnapshot(input: SnapshotInput): BuddySnapshot {
         id: notification.id,
         line: truncate(`${hh}:${mm} ${notification.title}`, 160),
         unread: isUnread(notification),
+        ...(notification.type === "human.request" &&
+        notification.requires_action &&
+        visibleRequests.some((r) => r.id === notification.source_id && r.version != null)
+          ? { request: notification.source_id }
+          : {}),
       };
     });
 
@@ -251,8 +260,32 @@ export function composeSnapshot(input: SnapshotInput): BuddySnapshot {
     v: BUDDY_PROTOCOL_VERSION,
     t: Math.floor(now / 1000),
     mood,
+    ...(input.computer ? { computer: input.computer } : {}),
+    ...(input.limits?.length ? { limits: input.limits } : {}),
+    latest: Math.max(0, ...notifications.map((n) => Math.floor(n.created_at / 1000))),
+    activity: [...sessions]
+      .sort(
+        (a, b) =>
+          Number(sessionWaiting(b)) - Number(sessionWaiting(a)) ||
+          Number(sessionWorking(b)) - Number(sessionWorking(a)) ||
+          Date.parse(b.last_activity_at ?? b.created_at) -
+            Date.parse(a.last_activity_at ?? a.created_at),
+      )
+      .slice(0, 10)
+      .map((s) => ({
+        name: (s.name || s.agent).slice(0, 72),
+        agent: s.agent.slice(0, 24),
+        state: sessionWaiting(s)
+          ? "Waiting"
+          : sessionWorking(s)
+            ? "Working"
+            : s.status === "error"
+              ? "Error"
+              : "Idle",
+        tokens: s.tokens_used ?? null,
+      })),
     sessions: { total: sessions.length, working, waiting },
-    needs_you: needsYou.slice(0, 20),
+    needs_you: visibleRequests,
     recent,
     unread: input.unread,
     tokens_today: input.tokensToday,

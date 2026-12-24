@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { hostname } from "node:os";
 import { type BuddyApi, chatAnswerFromChoice, subscribeEvents, watchChatThread } from "./orc.js";
 import {
   BUDDY_KEEPALIVE_MS,
@@ -72,6 +73,14 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
   let humanRequests: HumanRequest[] = [];
   let projects: { id: string; name: string }[] = [];
   let tokensToday: number | null = null;
+  const computer =
+    hostname()
+      .split(".")[0]
+      ?.replace(/[^a-zA-Z0-9 _.-]/g, "")
+      .trim()
+      .slice(0, 24) || "Computer";
+  let limits: NonNullable<BuddySnapshot["limits"]> = [];
+  let quotaDue = 0;
   const chatPending = new Map<string, ChatPendingRequest[]>();
   const mirrored = new Set<string>();
   const watchers = new Map<string, AbortController>();
@@ -119,6 +128,8 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
       projects,
       unread: notifications.unread,
       tokensToday,
+      computer,
+      limits,
       celebrateUntil,
     });
   }
@@ -131,6 +142,17 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
     }
     refreshing = true;
     try {
+      if (!projectId && api.quotas && Date.now() >= quotaDue) {
+        quotaDue = Date.now() + 60000;
+        void api
+          .quotas()
+          .catch(() => [])
+          .then((rows) => {
+            if (stopped) return;
+            limits = rows;
+            scheduleRefresh();
+          });
+      }
       const [sessionRows, notificationPage, requests, waiting, projectRows, tokens] =
         await Promise.all([
           api.sessions(),
@@ -177,6 +199,15 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
         snapshot.needs_you.length
       )
         snapshot.needs_you.pop();
+      // Keep links valid after fitting a large queue onto the device.
+      for (const n of snapshot.recent) {
+        if (n.request && !snapshot.needs_you.some((r) => r.id === n.request)) delete n.request;
+      }
+      while (
+        Buffer.byteLength(encodeLine(snapshot)) > BUDDY_MAX_LINE_BYTES &&
+        snapshot.recent.length
+      )
+        snapshot.recent.pop();
       if (!last || !snapshotBodyEqual(last, snapshot) || Date.now() - sentAt >= keepaliveMs - 100) {
         send(snapshot);
         sentAt = Date.now();

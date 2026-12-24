@@ -37,12 +37,39 @@ export const BuddyNeedsYouSchema = z
   .strict();
 export type BuddyNeedsYou = z.infer<typeof BuddyNeedsYouSchema>;
 
+export const QuotaSchema = z
+  .object({
+    provider: z.string().min(1).max(32),
+    window: z.string().max(32),
+    used: z.number().min(0).max(100).nullable(),
+    status: z.enum(["available", "signed_out", "unavailable"]).optional(),
+    reset: z.number().int().nonnegative().nullable(),
+  })
+  .strict();
+export type Quota = z.infer<typeof QuotaSchema>;
+
 export const BuddySnapshotSchema = z
   .object({
     v: z.literal(BUDDY_PROTOCOL_VERSION),
     /** Unix seconds. */
     t: z.number().int().nonnegative(),
     mood: BuddyMoodSchema,
+    computer: z.string().min(1).max(24).optional(),
+    limits: z.array(QuotaSchema).max(8).optional(),
+    activity: z
+      .array(
+        z
+          .object({
+            name: z.string().max(72),
+            agent: z.string().max(24),
+            state: z.enum(["Waiting", "Working", "Idle", "Error"]),
+            tokens: z.number().int().nonnegative().nullable(),
+          })
+          .strict(),
+      )
+      .max(10)
+      .optional(),
+    latest: z.number().int().nonnegative().optional(),
     sessions: z
       .object({
         total: z.number().int().nonnegative(),
@@ -58,6 +85,7 @@ export const BuddySnapshotSchema = z
             id: z.string().min(1).max(300),
             line: z.string().max(160),
             unread: z.boolean(),
+            request: z.string().min(1).max(300).optional(),
           })
           .strict(),
       )

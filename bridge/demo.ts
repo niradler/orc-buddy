@@ -11,9 +11,22 @@ const pending = BuddySnapshotSchema.parse({
   t: 0,
   mood: "attention",
   sessions: { total: 3, working: 1, waiting: 2 },
-  unread: 0,
+  computer: "Desk",
+  limits: [
+    { provider: "Codex", window: "7-day", used: 54, reset: Math.floor(Date.now() / 1000) + 7200 },
+    { provider: "Claude", window: "Daily", used: 82, reset: null },
+    { provider: "Alibaba", window: "", used: null, reset: null, status: "signed_out" },
+  ],
+  activity: [
+    { name: "Review test results", agent: "Claude", state: "Waiting", tokens: 8000 },
+    { name: "Theme options", agent: "Codex", state: "Waiting", tokens: 7100 },
+    { name: "Build firmware", agent: "Codex", state: "Working", tokens: 27000 },
+  ],
+  unread: 1,
   tokens_today: 42100,
-  recent: [],
+  recent: [
+    { id: "demo-notice", line: "10:02 Choose a theme", unread: true, request: "demo-theme" },
+  ],
   needs_you: [
     {
       id: "demo-tests",
@@ -25,6 +38,7 @@ const pending = BuddySnapshotSchema.parse({
     },
     {
       id: "demo-theme",
+      version: 1,
       kind: "question",
       project: "Demo",
       title: "Theme",
@@ -56,6 +70,10 @@ function handle(value: unknown) {
   if (!check) void transport.send(encodeLine({ ack: cmd.cmd, seq: cmd.seq, ok }));
   if (ok) {
     pending.needs_you.splice(index, 1);
+    pending.activity = pending.activity?.filter((_row, i) => i !== index) ?? [];
+    pending.sessions.total = pending.activity.length;
+    pending.recent = pending.recent.filter((n) => n.request !== cmd.id);
+    pending.unread = pending.recent.length;
     console.error(
       "Demo recorded",
       cmd.cmd === "respond" ? cmd.decision : cmd.cmd === "answer" ? cmd.choice : "",

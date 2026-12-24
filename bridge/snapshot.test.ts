@@ -264,3 +264,29 @@ describe("composeSnapshot", () => {
     expect(snapshotBodyEqual(a, { ...b, unread: 3 })).toBe(false);
   });
 });
+
+test("shows the busiest sessions first, without transcripts, and only links matching pending requests", () => {
+  const snapshot = compose({
+    sessions: [
+      session({ name: "quiet" }),
+      session({ status: "running", name: "busy" }),
+      session({ waiting_for_human: true, name: "blocked" }),
+    ],
+    humanRequests: [approvalRequest()],
+    notifications: [
+      notification({ type: "human.request", source_id: "req1", requires_action: true }),
+      notification({ id: "n2", source_id: "req1", requires_action: true }),
+    ],
+    limits: [{ provider: "codex", window: "7-day window", used: 54, reset: null }],
+  });
+  expect(snapshot.activity?.map((x) => x.state)).toEqual(["Waiting", "Working", "Idle"]);
+  expect(snapshot.activity?.[0]).toEqual({
+    name: "blocked",
+    agent: "claude",
+    state: "Waiting",
+    tokens: 1000,
+  });
+  expect(snapshot.recent.map((x) => x.request)).toEqual(["req1", undefined]);
+  expect(snapshot.latest).toBe(Math.floor(NOW / 1000));
+  expect(snapshot.limits?.[0]?.used).toBe(54);
+});
