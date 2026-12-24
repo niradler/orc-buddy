@@ -7,10 +7,10 @@ All profiles use a 240×320 panel. Check the actual controller and wiring. USB c
 | PlatformIO environment | Hardware | Touch | Links | Default colors and backlight |
 | --- | --- | --- | --- | --- |
 | `fnk0104b` | Freenove FNK0104B, ESP32-S3, 16 MB flash, 8 MB octal PSRAM, ILI9341 | FT6336U | USB, BLE, Wi-Fi | Inversion on, 100% |
-| `cyd` | ESP32-2432S028R, classic ESP32, 4 MB flash, ILI9341 | XPT2046 | USB | Inversion on, 60% |
-| `cyd-st7789` | Classic 4 MB CYD with ST7789, often dual USB | XPT2046 | USB | Inversion off, 60% |
+| `cyd` | ESP32-2432S028R, classic ESP32, 4 MB flash, ILI9341 | XPT2046 | USB, BLE | Inversion on, 60% |
+| `cyd-st7789` | Classic 4 MB CYD with ST7789, often dual USB | XPT2046 | USB, BLE | Inversion off, 60% |
 
-Only Freenove includes the ES8311 sound driver and battery readings. CYD uses a 16-color screen buffer and parses USB frames in place so a complete 64 KiB request frame fits without PSRAM. Use a stylus or steady pressure on its resistive screen.
+Only Freenove includes the ES8311 sound driver and battery readings. Both CYD builds draw a 16-color screen in four strips and parse USB and Bluetooth frames in place. This leaves room for a complete 64 KiB inbox without PSRAM. Tap **ORC** then **Pairing** to [trust a computer over Bluetooth](../README.md#trust-a-computer-over-bluetooth). Use a stylus or steady pressure on its resistive screen.
 
 ## Build and flash from source
 
@@ -55,7 +55,7 @@ Wait for hash verification and restart. The display should show the disconnected
 
 ## Maintain the board profiles
 
-Keep shared flags and pinned dependencies in `[env]` in [platformio.ini](../platformio.ini). Extend `cyd_base` for a different controller on the same wiring. For a new hardware family, define the MCU, partitions, display pins, source filter and dependencies in its environment. Set capabilities, touch pins and brightness in [board.h](../src/board.h). Match the link driver and memory budget. The USB-only driver owns two line buffers and the wireless driver copies strings into larger JSON documents.
+Keep shared flags and pinned dependencies in `[env]` in [platformio.ini](../platformio.ini). Extend `cyd_base` for a different controller on the same wiring. For a new hardware family, define the MCU, partitions, display pins, source filter and dependencies in its environment. Set capabilities, touch pins and brightness in [board.h](../src/board.h). All profiles use `link.cpp` and `trust.cpp`. Enable `BUDDY_WIFI` only for profiles with Wi-Fi support. Profiles without PSRAM also compile `usb.cpp` and share two bounded buffers between USB and BLE. One holds the visible snapshot while the next is assembled. PSRAM profiles copy strings into larger JSON documents. Size the sprite and JSON pools together, then check free and largest byte-addressable heap blocks during pairing and a full inbox transfer.
 
 Each touch driver returns portrait pixels through [touch.h](../src/touch.h). Keep rotation, drawing, request review and actions shared. New resolutions require layout and hit-test work. The sprite reuses its allocation across rotations, so recheck geometry and LCD readback when upgrading TFT_eSPI.
 

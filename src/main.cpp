@@ -17,7 +17,7 @@ public:
   using TFT_eSprite::TFT_eSprite;
   void reshape(bool wide) {
     _iwidth = _dwidth = _bitwidth = wide ? SCREEN_H : SCREEN_W;
-    _iheight = _dheight = wide ? SCREEN_W : SCREEN_H;
+    _iheight = _dheight = (wide ? SCREEN_W : SCREEN_H) / board::displayStrips;
     setViewport(0, 0, _dwidth, _dheight);
     setPivot(_dwidth / 2, _dheight / 2);
     setScrollRect(0, 0, _dwidth, _dheight);
@@ -112,7 +112,7 @@ void orient(bool wide) {
 
 bool beginDisplay() {
   canvas.setColorDepth(board::colorDepth);
-  if (!canvas.createSprite(SCREEN_W, SCREEN_H))
+  if (!canvas.createSprite(SCREEN_W, SCREEN_H / board::displayStrips))
     return false;
   if (board::colorDepth == 4)
     canvas.createPalette(palette);
@@ -120,7 +120,7 @@ bool beginDisplay() {
   return true;
 }
 int item = 0, choice = 0, notice = 0;
-uint32_t received, drawn, pressed, toastAt, lastTap;
+uint32_t frameTime, received, drawn, pressed, toastAt, lastTap;
 bool connected = false, muted = true, down = false, waiting = false,
      dirty = true, hasTouch = false;
 String toast, decision, selected, requestCopy, pendingCommand, pendingId;
@@ -255,10 +255,10 @@ void face(String mood, uint16_t accent) {
                            canvas.alphaBlend(62, palette[accent], palette[bg]));
   const int cx = layout.wide ? 90 : 120;
   const int orbit = layout.wide ? 79 : 97;
-  float t = millis() / 560.f;
+  float t = frameTime / 560.f;
   int y = 96 + int(4 * sin(t));
   int look = mood == "busy" ? int(6 * sin(2 * t)) : 0;
-  bool blink = (millis() % 3600) < 145;
+  bool blink = (frameTime % 3600) < 145;
   for (int r = 61; r > 28; r -= 2)
     canvas.fillEllipse(cx, 96, orbit - 55 + r, r,
                        shadeOf(accent, (61 - r) * 2));
@@ -447,7 +447,7 @@ void details() {
       if (down && startX >= layout.confirmX() && startY >= action &&
           startY < action + 41)
         box(layout.confirmX(), action + 43,
-            int(min(850UL, millis() - pressed) *
+            int(min(850U, frameTime - pressed) *
                 (layout.width() - layout.confirmX() - 10) / 850),
             3, white, 1);
       return;
@@ -539,7 +539,7 @@ void drawTrust() {
          compare ? mint : red);
   if (down && startX >= half + 3 && startY >= y)
     box(half + 3, y + 43,
-        int(min(900UL, millis() - pressed) * (half - 13) / 900), 3, white, 1);
+        int(min(900U, frameTime - pressed) * (half - 13) / 900), 3, white, 1);
 }
 void trustTap(int x, int y, uint32_t duration) {
   int half = layout.half(), nav = layout.nav();
@@ -636,28 +636,49 @@ void drawDashboard() {
   if (waiting) {
     int y = layout.height() / 2;
     box(layout.half() - 109, y - 35, 218, 70, panel);
-    text(millis() - lastTap < 2500 ? "Sending..." : "Waiting for ORC",
+    text(frameTime - lastTap < 2500 ? "Sending..." : "Waiting for ORC",
          layout.half(), y - 12, mint, 4);
     text("No need to tap again", layout.half(), y + 14, white);
-    box(layout.half() - 88 + int((millis() - lastTap) / 10 % 135), y + 27, 42,
+    box(layout.half() - 88 + int((frameTime - lastTap) / 10 % 135), y + 27, 42,
         3, mint, 1);
   } else if (toast.length()) {
-    if (millis() - toastAt < 2000) {
+    if (frameTime - toastAt < 2000) {
       box(layout.half() - 104, layout.height() / 2 - 25, 208, 50, blue);
       text(toast, layout.half(), layout.height() / 2, ink);
     } else
       toast = "";
   }
 }
+// Render the same frame at each vertical offset. CYD reuses one quarter of
+// the framebuffer so both 64 KiB input buffers can coexist with Bluetooth.
+#ifdef BUDDY_BENCH
+int panelMatches;
+bool checkPanel;
+#endif
 void draw() {
-  canvas.fillSprite(bg);
-  if (menuOpen)
-    drawSettings();
-  else if (trustPage != Closed)
-    drawTrust();
-  else
-    drawDashboard();
-  canvas.pushSprite(0, 0);
+  frameTime = millis();
+  const int rows = layout.height() / board::displayStrips;
+  for (int top = 0; top < layout.height(); top += rows) {
+    canvas.setViewport(0, 0, layout.width(), rows);
+    canvas.fillSprite(bg);
+    canvas.setViewport(0, -top, layout.width(), layout.height());
+    if (menuOpen)
+      drawSettings();
+    else if (trustPage != Closed)
+      drawTrust();
+    else
+      drawDashboard();
+    canvas.pushSprite(0, top);
+#ifdef BUDDY_BENCH
+    if (checkPanel) {
+      for (int y = 8; y < layout.height(); y += 16)
+        if (y >= top && y < top + rows)
+          for (int x = 8; x < layout.width(); x += 16)
+            if (lcd.readPixel(x, y) == canvas.readPixel(x, y))
+              ++panelMatches;
+    }
+#endif
+  }
   drawn = millis();
   dirty = false;
 }
@@ -996,13 +1017,11 @@ static void handleMessage(Link link) {
     return;
   }
   if (link == USB && d["cmd"] == "panel") {
+    panelMatches = 0;
+    checkPanel = true;
     draw();
-    int matches = 0;
-    for (int y = 8; y < layout.height(); y += 16)
-      for (int x = 8; x < layout.width(); x += 16)
-        if (lcd.readPixel(x, y) == canvas.readPixel(x, y))
-          matches++;
-    Serial.printf("LCD matches %d/300\n", matches);
+    checkPanel = false;
+    Serial.printf("LCD matches %d/300\n", panelMatches);
     return;
   }
   if (link == USB && d["cmd"] == "tap") {
@@ -1123,7 +1142,7 @@ bool receiveBufferedLine(char *line, Link link) {
 void setup() {
   actionSeq = esp_random();
   Serial.setRxBufferSize(4096);
-  Serial.setTxBufferSize(4096);
+  Serial.setTxBufferSize(board::serialTxBytes);
   Serial.begin(115200);
   pinMode(TFT_BL, OUTPUT);
   digitalWrite(TFT_BL, LOW);
@@ -1131,10 +1150,19 @@ void setup() {
   displayPrefs.begin("buddy-display", false);
   inverted = displayPrefs.getBool("inverted", board::defaultInverted);
   lcd.invertDisplay(inverted);
+  // On the classic ESP32 initialize the controller first, then allocate the
+  // contiguous frame and both JSON pools before the smaller sprite.
+#ifndef BOARD_HAS_PSRAM
+  bool linksReady = beginLinks() && beginFrames();
+#endif
   state = new DynamicJsonDocument(board::jsonCapacity);
   incoming = new DynamicJsonDocument(board::jsonCapacity);
-  if (!state->capacity() || !incoming->capacity() || !beginDisplay() ||
-      !beginLinks()) {
+  bool displayReady =
+      state->capacity() && incoming->capacity() && beginDisplay();
+#ifdef BOARD_HAS_PSRAM
+  bool linksReady = displayReady && beginLinks();
+#endif
+  if (!linksReady || !displayReady) {
     lcd.fillScreen(TFT_BLACK);
     lcd.drawString("Insufficient memory", 15, 120, 2);
     digitalWrite(TFT_BL, HIGH);

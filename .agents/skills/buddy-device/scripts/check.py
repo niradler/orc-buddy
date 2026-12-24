@@ -120,7 +120,11 @@ def main():
         parser.error("--both and --bench require --port")
     data = Path(f".pio/build/{args.board}/firmware.bin").read_bytes()
     hooks = [b"compare_code", b"LCD matches", b"FRAME %u", b"tap\x00"]
-    required = hooks if args.board == "fnk0104b" else [b"LCD matches", b"tap\x00"]
+    required = (
+        hooks
+        if args.board == "fnk0104b"
+        else [b"compare_code", b"LCD matches", b"tap\x00"]
+    )
     require(args.board.encode() + b"\x00" in data, "Wrong local board profile")
     if args.bench:
         require(all(tag in data for tag in required), "Missing bench hooks")

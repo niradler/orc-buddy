@@ -42,10 +42,12 @@ def exercise(port, board):
         "Requires idle offline Home",
     )
     require(
-        not initial["wireless"]
+        initial["wireless"]
+        and not initial["wifi"]
+        and initial["ble_chunk"] == 1024
         and not initial["audio"]
         and "battery_mv" not in initial,
-        "Expected USB-only hardware",
+        "Expected USB and BLE CYD hardware",
     )
     for _ in range(5):
         for orientation in ["landscape", "portrait"]:
@@ -92,7 +94,11 @@ def exercise(port, board):
         "Hold triggered an old shortcut",
     )
     tap(180, 70)
-    tap(120, 285)
+    tap(175, 285)
+    require(status()["trust_screen"] == 1, "Pairing did not open")
+    tap(35, 285)
+    require(status()["menu_open"], "Back did not return to Settings")
+    tap(60, 285)
     row = status()
     require(row["sleeping"] and not row["menu_open"], "Sleep did not dismiss Settings")
     exchange(port, "control", field="sleep", value=False)

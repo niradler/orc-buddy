@@ -27,6 +27,14 @@ Other commands are `answer` with `id` and `choice`, `read` with `id`, and `ping`
 
 The status field `menu_open` is true while Settings covers the underlying `screen`. Check both `menu_open` and `trust_screen` before treating Home as idle. Opening Settings cancels confirmation and resets the current review. A pending response stays visible until it resolves.
 
-USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. USB-only boards reject pairing, network and sound controls.
+USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `wifi`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. All current profiles report `wireless: true` for Bluetooth. Only Freenove reports `wifi: true`. CYD rejects network setup, USB recovery with network credentials and sound controls.
+
+### Compact BLE frames
+
+Read the authenticated status before sending snapshots. When `ble_chunk` is absent, send one encrypted JSON frame as usual. A CYD reports `ble_chunk: 1024`. Send JSON of up to 1024 bytes unchanged. For larger frames, split the UTF-8 bytes into pieces of up to 1024 bytes. Prefix each piece with one binary byte, `0x01` for the first, `0x02` for each middle piece and `0x03` for the final piece. Only the last piece may be short. Encrypt and authenticate each piece individually using successive session sequence numbers. Send all pieces in order before sending another message. Expect one reply for the complete JSON frame.
+
+The device discards incomplete transfers after five seconds without a piece, on disconnect, or when a new message begins. Orphan continuations and frames over 65,536 bytes are ignored. USB and BLE share the receive buffer on CYD. Run one bridge at a time.
+
+### Display controls
 
 Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The existing `brightness` control accepts an integer from 1 to 100 for the current boot. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.

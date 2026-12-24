@@ -11,7 +11,7 @@ Read only the relevant section. Run commands from the repo root.
 
 - In `src/main.cpp`, change `Layout`, drawing and hit tests together. Portrait 240×320 uses action/nav Y 214/269. Landscape 320×240 uses 140/189. Buttons are 41 px high. Raw landscape touch maps to (y, 239−x). Verify edge taps, release and drag cancellation.
 - Use `bodyFont` (FreeSansBold9) for requests and labels. Font 2 alone is too thin. Reserve the extra stroke in `textWidth`. Measure with the actual font before wrapping, truncating or enabling an action. Restore the canvas font after free-font draws. Test long names, 3-digit badges and 343.5M tokens. Check first/last glyphs, descenders and dividers at desk distance.
-- Rehearse with `bun run demo <port>` after stopping other bridges. Check Home → Inbox → Confirm, option cycling, Feed, waiting, offline and both rotations. Tap ORC to open Settings. Verify Rotate, Invert colors, brightness, Sleep and Back. On Freenove, Pairing opens Trusted computers and Back returns to Settings. A hold on ORC must never activate a setting. Opening Settings cancels confirmation. Verify **Read more** gates decisions until all pages are seen. Restart review on rotation or changed content. Clipped or unsupported request text must force **Review in ORC**. Never shorten a command to make it actionable.
+- Rehearse with `bun run demo <port>` after stopping other bridges. Check Home → Inbox → Confirm, option cycling, Feed, waiting, offline and both rotations. Tap ORC to open Settings. Verify Rotate, Invert colors, brightness, Sleep and Back. On every board, Pairing opens Trusted computers and Back returns to Settings. A hold on ORC must never activate a setting. Opening Settings cancels confirmation. Verify **Read more** gates decisions until all pages are seen. Restart review on rotation or changed content. Clipped or unsupported request text must force **Review in ORC**. Never shorten a command to make it actionable.
 - A short press must send nothing. Hold and release once. Check rapid repeats, a changed request, delayed/wrong sequence replies and a disconnect. Show pending immediately. Match link, command and sequence. Verify exactly one stored response against isolated ORC. Offline demo and injected taps cannot prove that.
 
 ## Board checks
@@ -26,10 +26,10 @@ Choose the environment in [the board table](../../../docs/firmware.md). Requires
 
 For bench work only, set `PLATFORMIO_BUILD_SRC_FLAGS=-DBUDDY_BENCH` in the build process. Use synthetic data. Run the same check with `--bench --both` for 300 LCD samples per layout. Readback checks drawing, not human readability. Unset the flag, rebuild, flash production and rerun the production check. Record SHA, uptime, live link and remaining gaps.
 
-On an offline CYD bench build, run `python .agents/skills/buddy-device/scripts/exercise.py --board <board> --port <port>` for synthetic USB boundary, rotation and decision checks. The script injects a test denial. It has no ORC connection. Verify physical touch and visible colors separately. CYD omits PSRAM frame capture and pairing hooks.
+On an offline CYD bench build, run `python .agents/skills/buddy-device/scripts/exercise.py --board <board> --port <port>` for synthetic USB boundary, rotation and decision checks. The script injects a test denial. It has no ORC connection. Verify physical touch and visible colors separately. CYD omits PSRAM frame capture. Check the comparison hook only on bench firmware.
 
-## Radio and power (Freenove only)
+## Radio and power
 
-- One bridge at a time. Prove USB, BLE and Wi-Fi separately with changing counts and a confirmed action. Unplug USB for battery proof. Test reconnect after interruption. Distinguish feed latency from tap-to-confirm time and voltage estimates from endurance.
+- One bridge at a time. Prove USB and BLE separately on each profile, plus Wi-Fi on Freenove, with changing counts and a confirmed action. On CYD, verify a 64 KiB BLE snapshot, orphan fragment rejection and recovery over USB. On Freenove, unplug USB for battery proof. Test reconnect after interruption. Distinguish feed latency from tap-to-confirm time and voltage estimates from endurance.
 - Compare all six digits. Test denial, timeout, short hold, reconnect and revocation with a disposable identity. Preserve original access. USB recovery replaces all keys and Wi-Fi. Use a fresh GCM context for each candidate key. Never log pairing data.
-- Start muted. GPIO 1 amplifier enable is active low. Test sound only when requested. Confirm on the speaker separately from PC audio. Restore mute.
+- On Freenove, start muted. GPIO 1 amplifier enable is active low. Test sound only when requested. Confirm on the speaker separately from PC audio. Restore mute.

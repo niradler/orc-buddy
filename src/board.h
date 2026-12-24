@@ -43,9 +43,13 @@ constexpr bool defaultInverted = false;
 
 #ifdef BOARD_HAS_PSRAM
 constexpr int colorDepth = 16;
+constexpr int displayStrips = 1;
+constexpr int serialTxBytes = 4096;
 constexpr int jsonCapacity = 131072;
 #else
 constexpr int colorDepth = 4;
+constexpr int displayStrips = 4;
+constexpr int serialTxBytes = 512;
 // USB and BLE parse strings in place. The v1 schema needs under 900
 // array/object slots.
 constexpr int jsonCapacity = 16384;

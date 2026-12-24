@@ -115,7 +115,7 @@ async def pair_ble(args, path=KEY, display=show_code):
         )
     name = args.name or socket.gethostname().split(".")[0][:24]
     print(
-        "Hold ORC on Buddy for one second, then tap Add PC. Close other bridges first.",
+        "Tap ORC, Pairing, then Add PC on Buddy. Close other bridges first.",
         flush=True,
     )
     async with connect(args) as (challenge, reader, send):
@@ -176,6 +176,20 @@ class Session:
         return data
 
 
+def frame_parts(line, chunk=None):
+    """Use independently authenticated pieces only on negotiated compact links."""
+    if not 0 < len(line) <= 65536:
+        raise ValueError("Expected a 1 to 65536 byte frame")
+    if chunk is not None and (type(chunk) is not int or chunk != 1024):
+        raise ValueError("Unsupported Buddy chunk size")
+    if chunk is None or len(line) <= chunk:
+        yield line
+        return
+    for start in range(0, len(line), chunk):
+        marker = 1 if not start else 3 if start + chunk >= len(line) else 2
+        yield bytes([marker]) + line[start : start + chunk]
+
+
 @contextlib.asynccontextmanager
 async def connect(args):
     if args.wifi:
@@ -212,7 +226,10 @@ async def connect(args):
             raise ConnectionError("Buddy channel unavailable")
         fast = "write-without-response" in channel.properties
 
+        burst = 0
+
         async def send(packet):
+            nonlocal burst
             width = max(20, min(240, client.mtu_size - 3))
             if fast:
                 width = min(width, channel.max_write_without_response_size)
@@ -222,7 +239,8 @@ async def connect(args):
                 await client.write_gatt_char(
                     channel, packet[i : i + width], response=not fast
                 )
-                if fast and (i // width + 1) % 8 == 0:
+                burst = (burst + 1) % 8
+                if fast and not burst:
                     await asyncio.sleep(0.015)
 
         yield challenge, reader, send
@@ -296,6 +314,8 @@ async def relay(args):
         )
         commands = controls(args)
         if getattr(args, "setup_wifi", False):
+            if status.get("wifi") is False:
+                raise RuntimeError("This Buddy build supports USB and BLE only")
             if not sys.stdin.isatty():
                 raise RuntimeError("Use an interactive terminal for Wi-Fi setup")
             name = input("2.4 GHz SSID: ")
@@ -359,11 +379,15 @@ async def relay(args):
 
         outbox = Outbox()
 
+        async def send_line(line):
+            for part in frame_parts(line, status.get("ble_chunk")):
+                await send(session.pack(part))
+
         async def writer():
             while True:
                 # Allocate the authenticated sequence number only after scheduling.
                 line = await outbox.get()
-                await asyncio.wait_for(send(session.pack(line)), 18)
+                await asyncio.wait_for(send_line(line), 18)
 
         async def downstream():
             while line := await proc.stdout.readline():

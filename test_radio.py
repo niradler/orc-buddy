@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from background import record
-from radio import Outbox, Pairing, Session, controls, maintain_link
+from radio import Outbox, Pairing, Session, controls, frame_parts, maintain_link
 
 
 class StatusTest(unittest.TestCase):
@@ -62,6 +62,27 @@ class RadioTest(unittest.TestCase):
         self.key = secrets.token_bytes(32)
         self.challenge = base64.b64encode(secrets.token_bytes(16))
         self.link = Session(self.key, self.challenge)
+
+    def test_compact_frames(self):
+        for size in (1, 1024, 1025, 2048, 2049, 65536):
+            line = b"x" * size
+            self.assertEqual(list(frame_parts(line)), [line])
+            parts = list(frame_parts(line, 1024))
+            if size <= 1024:
+                self.assertEqual(parts, [line])
+                continue
+            self.assertEqual([p[0] for p in parts], [1] + [2] * (len(parts) - 2) + [3])
+            self.assertTrue(all(len(p) == 1025 for p in parts[:-1]))
+            self.assertTrue(1 < len(parts[-1]) <= 1025)
+            self.assertEqual(b"".join(p[1:] for p in parts), line)
+
+    def test_invalid_frame_limits(self):
+        for size in (0, 65537):
+            with self.assertRaises(ValueError):
+                list(frame_parts(b"x" * size, 1024))
+        for chunk in (0, True, 1024.0, "1024", 8192):
+            with self.assertRaises(ValueError):
+                list(frame_parts(b"{}", chunk))
 
     def test_pairing_binds_both_keys_challenge_and_name(self):
         host = Pairing("Studio laptop", self.challenge)

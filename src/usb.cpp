@@ -18,26 +18,29 @@ bool beginFrames() {
 
 namespace {
 size_t fragmentBytes;
-}
+uint32_t lastFragment;
+} // namespace
 
 void clearFragments() { fragmentBytes = 0; }
 
-// Every fragment reaches here only after authentication. Bytes 1 and 2
-// distinguish continuation and final chunks from ordinary JSON objects.
+// Session authenticates and orders each piece before it reaches this buffer.
+// A new start or ordinary JSON abandons any incomplete snapshot.
 void receiveBleFrame(const uint8_t *data, size_t size) {
   if (!size)
     return;
-  const bool more = data[0] == 1;
-  const bool last = data[0] == 2;
-  if (last && !fragmentBytes)
+  const bool start = data[0] == 1, middle = data[0] == 2, last = data[0] == 3;
+  if (!middle && !last)
+    clearFragments();
+  else if (!fragmentBytes || millis() - lastFragment > 5000) {
+    clearFragments();
     return;
-  if (more || last) {
+  }
+  if (start || middle || last) {
     ++data;
     --size;
-  } else {
-    fragmentBytes = 0;
   }
-  if (!size || size > maxLine - fragmentBytes || memchr(data, 0, size)) {
+  if (!size || size > bleChunk || ((start || middle) && size != bleChunk) ||
+      size > maxLine - fragmentBytes || memchr(data, 0, size)) {
     clearFragments();
     return;
   }
@@ -45,8 +48,10 @@ void receiveBleFrame(const uint8_t *data, size_t size) {
     dropped = true;
   memcpy(writing + fragmentBytes, data, size);
   fragmentBytes += size;
-  if (more)
+  if (start || middle) {
+    lastFragment = millis();
     return;
+  }
   writing[fragmentBytes] = 0;
   clearFragments();
   if (receiveBufferedLine(writing, BLE))
@@ -54,6 +59,8 @@ void receiveBleFrame(const uint8_t *data, size_t size) {
 }
 
 void pollUsb() {
+  if (fragmentBytes && millis() - lastFragment > 5000)
+    clearFragments();
   for (int i = 0; i < 4096 && Serial.available(); i++) {
     char c = Serial.read();
     if (c == '\n') {
