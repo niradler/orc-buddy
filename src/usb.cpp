@@ -53,7 +53,7 @@ void receiveRadioFrame(const uint8_t *data, size_t size, Link link) {
   if (start || middle) {
     fragmentLink = link;
     lastFragment = millis();
-    if (link == BLE && fragmentBytes % (8 * bleChunk) == 0)
+    if (link == BLE && fragmentBytes % (4 * bleChunk) == 0)
       reply(link, String("{\"ack\":\"progress\",\"bytes\":") +
                       String(fragmentBytes) + "}");
     return;

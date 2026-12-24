@@ -101,6 +101,21 @@ For automatic recovery on a trusted network with Freenove, run `python radio.py 
 
 Use one bridge at a time. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
 
+### Update firmware over the air
+
+Install the OTA-capable firmware once by [USB](docs/firmware.md) and pair the board. After that, use an application image you built from trusted source. Stop any running bridge and wait for offline Home. Keep Buddy powered until it restarts.
+
+For a CYD with an ST7789 panel in Wi-Fi mode, replace the example address with the address on Home.
+
+```sh
+pio run -e cyd-st7789
+python radio.py --wifi 192.0.2.10 --update .pio/build/cyd-st7789/firmware.bin
+```
+
+For Bluetooth use `--ble` in place of `--wifi <device-ip>`. Large transfers can take much longer over BLE. Choose the matching [board environment](#choose-your-board) in both commands. Use the production `firmware.bin` alone. Bootloaders, partition tables, combined flash images and bench builds are unsuitable.
+
+Match the 12 characters on Buddy and the terminal. Hold **Install** for a second to approve, or tap **Cancel**. An update writes the inactive app slot. An incomplete transfer leaves the running firmware selected. After reboot, use `--check` over the same transport and verify the board before starting the bridge again. Keep USB available for recovery. The paired link and image hash protect the transfer. They cannot establish who published the file.
+
 ### Start automatically on Windows
 
 Pair Buddy first and stop any foreground bridge. Install the radio dependencies in a virtual environment named `.venv` in this checkout, or pass `--python <path-to-python.exe>` to the installer. Use a stable checkout and Bun installation. Make sure the usual ORC credentials are available to your Windows user at sign-in. A variable set only in the current terminal will not reach Task Scheduler.

@@ -1,5 +1,6 @@
 #include "link.h"
 #include "board.h"
+#include "ota.h"
 #include "trust.h"
 #include <NimBLEDevice.h>
 #include <Preferences.h>
@@ -97,7 +98,7 @@ struct Session {
     rx = tx = 0;
   }
   void feed(char c, Link link) {
-    if (!reader.push(c))
+    if (!ota::accepts(link) || !reader.push(c))
       return;
     String line = std::move(reader.line);
     if (challenge.length() != 24 || (link == BLE && epoch != generation.load()))
@@ -173,6 +174,12 @@ struct Session {
     host = peer;
     if (link == WIFI)
       lastWifi = millis();
+    if (plain[0] == 4) {
+      ota::receive(link, plain.get() + 1, n - 29);
+      return;
+    }
+    if (ota::active())
+      return;
 #ifdef BOARD_HAS_PSRAM
     receiveLine(String((char *)plain.get()), link);
 #else
@@ -219,6 +226,8 @@ String nonce() {
 class Callbacks : public NimBLEServerCallbacks,
                   public NimBLECharacteristicCallbacks {
   void onConnect(NimBLEServer *server, ble_gap_conn_desc *conn) override {
+    // Negotiate a full ATT write per data packet where the host allows it.
+    server->setDataLen(conn->conn_handle, 251);
     // 15–30 ms, no skipped connection events, 5 s supervision timeout.
     server->updateConnParams(conn->conn_handle, 12, 24, 0, 500);
   }
@@ -379,18 +388,6 @@ void reply(Link link, const String &line) {
   else
     wifi.send(line, link);
 }
-#ifdef BUDDY_BENCH
-static WiFiClient localPeer;
-void benchTcp(const char *wire) {
-  if (bluetoothActive() || !configured)
-    return;
-  if (!localPeer.connected()) {
-    bool ok = localPeer.connect(IPAddress(127, 0, 0, 1), 7718, 1000);
-    Serial.println(ok ? "LOOP" : "FAIL");
-  } else if (*wire)
-    localPeer.println(wire);
-}
-#endif
 void pollLinks() {
 #ifdef BOARD_HAS_PSRAM
   for (int i = 0; i < 4096 && Serial.available(); i++) {
@@ -400,34 +397,21 @@ void pollLinks() {
     }
   }
 #else
-#ifdef BUDDY_BENCH
-  if (localPeer.connected() && Serial.peek() == '@') {
-    Serial.read();
-    String wire = Serial.readStringUntil('\n');
-    localPeer.println(wire);
-    Serial.println("SENT");
-  } else
-#endif
-    pollUsb();
+  pollUsb();
 #endif
   if (windowEnd && (int32_t(windowEnd - millis()) <= 0 ||
                     (comparing && pairGeneration != generation.load())))
     decidePairing(false);
   if (ble.epoch != generation.load() && ble.slot >= 0) {
+    ota::disconnected(BLE);
     linkEnded(BLE);
     if (owner == ble.slot && wifi.slot != owner)
       owner = -1;
     ble.reset("");
   }
   bool networkReady = WiFi.status() == WL_CONNECTED;
-#ifdef BUDDY_BENCH
-  if (localPeer.connected()) {
-    networkReady = true;
-    while (localPeer.available())
-      Serial.write(localPeer.read());
-  }
-#endif
   if (wifi.slot >= 0 && (!networkReady || !client.connected())) {
+    ota::disconnected(WIFI);
     linkEnded(WIFI);
     if (owner == wifi.slot && ble.slot != owner)
       owner = -1;
@@ -459,12 +443,16 @@ void pollLinks() {
     client.println(wifi.challenge);
     lastWifi = millis();
   }
-  if (millis() - lastWifi > 30000) {
+  if (millis() - lastWifi > 30000 && !(ota::active() && ota::accepts(WIFI))) {
     client.stop();
     return;
   }
-  for (int i = 0; i < 4096 && client.available(); i++)
-    wifi.feed(client.read(), WIFI);
+  for (int i = 0; i < 4096 && client.available(); i++) {
+    int c = client.read();
+    if (c < 0)
+      break;
+    wifi.feed(c, WIFI);
+  }
 }
 
 int connectedComputer() { return millis() - lastActivity < 30000 ? owner : -1; }

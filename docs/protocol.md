@@ -11,7 +11,7 @@ Run `bun run buddy --help` from this checkout. Use `--device <port>` for USB and
 
 ## Protocol v1
 
-After accepting a snapshot, Buddy sends `{"ack":"snapshot","ok":true}`. The wireless adapter sends one snapshot at a time and keeps only the newest pending update. Action replies take priority. An 18-second stall triggers reconnection. Compact BLE reports authenticated progress every 8192 bytes while a larger frame is in flight. Only an increasing byte count below the frame length extends the stall timer. Progress never renews the displayed inbox or enables a decision. Never replay a decision after a connection loss.
+After accepting a snapshot, Buddy sends `{"ack":"snapshot","ok":true}`. The wireless adapter sends one snapshot at a time and keeps only the newest pending update. Action replies take priority. An 18-second stall triggers reconnection. Compact BLE reports authenticated progress every 4096 bytes while a larger frame is in flight. Only an increasing byte count below the frame length extends the stall timer. Progress never renews the displayed inbox or enables a decision. Never replay a decision after a connection loss.
 
 Each snapshot carries `v`, Unix seconds `t`, `mood`, `sessions`, `needs_you`, `recent`, `unread` and `tokens_today`. The bridge sends changes and checks the API at ten-second intervals. Frames are limited to 64 KiB. Device commands are validated against the displayed items.
 
@@ -38,3 +38,11 @@ The device discards incomplete transfers after five seconds without a piece, on 
 ### Display controls
 
 Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The existing `brightness` control accepts an integer from 1 to 100 for the current boot. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.
+
+## Firmware updates
+
+The firmware uses the existing paired session on BLE or Wi-Fi. No update server or extra port is opened. Status includes `ota_size` (the inactive slot capacity), `app_slot` and `updating`. After checking the production image, send `{"cmd":"update","board":"cyd","size":123456,"sha256":"<64 lowercase hex characters>"}` while Buddy is idle on offline Home.
+
+The device shows the board and first 12 digest characters. Approval requires a one-second hold within 60 seconds. The device acknowledges with `{"ack":"update","ok":true,"offset":0}` only after acceptance and opening the inactive slot. A denial or error returns `ok: false`. Never retry automatically.
+
+Encrypt each binary frame with the normal session sequence and direction. The first plaintext byte is `0x04`, followed by 1024 application bytes, except that the final chunk can be shorter. Require the exact cumulative `offset` acknowledgement at each 4096 bytes and at the end. The final acknowledgement follows digest, profile, ESP image and boot selection checks. A disconnect or 20 seconds without a chunk aborts the current write. The board checks initialization on its next boot before marking the app valid. A compatible rollback-enabled bootloader is required for automatic rollback. This protocol authenticates a trusted computer, not a release publisher.

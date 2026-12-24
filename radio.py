@@ -313,6 +313,78 @@ def controls(args):
     return settings
 
 
+def firmware_offer(image, status):
+    board = status.get("board")
+    limit = status.get("ota_size")
+    if not isinstance(board, str) or type(limit) is not int or limit <= 0:
+        raise ValueError("Install OTA-capable Buddy firmware over USB first")
+    if not 256 <= len(image) <= limit:
+        raise ValueError("Image does not fit the inactive app slot")
+    if (
+        image[0] != 0xE9
+        or image[32:36] != bytes.fromhex("3254cdab")
+        or f"ORC-BUDDY/{board}/production-v1".encode() + b"\x00" not in image
+        or b"compare_code" in image
+    ):
+        raise ValueError(f"Expected a production firmware.bin for {board}")
+    if image[23] != 1 or hashlib.sha256(image[:-32]).digest() != image[-32:]:
+        raise ValueError("Invalid ESP image checksum")
+    if any(
+        status.get(k)
+        for k in (
+            "live",
+            "sleeping",
+            "waiting",
+            "screen",
+            "trust_screen",
+            "menu_open",
+            "updating",
+        )
+    ):
+        raise ValueError("Stop the bridge and wait for offline Home before updating")
+    return {
+        "cmd": "update",
+        "board": board,
+        "size": len(image),
+        "sha256": hashlib.sha256(image).hexdigest(),
+    }
+
+
+async def install_firmware(image, offer, session, reader, send):
+    async def expect(offset, timeout):
+        line = await asyncio.wait_for(reader.readline(), timeout)
+        if not line:
+            raise ConnectionError(
+                "Disconnected during update. Check Buddy before retrying."
+            )
+        ack = json.loads(session.unpack(line))
+        if (
+            ack.get("ack") != "update"
+            or ack.get("ok") is not True
+            or type(ack.get("offset")) is not int
+            or ack["offset"] != offset
+        ):
+            raise RuntimeError("Update declined or failed. Check the board and file.")
+
+    await send(session.pack(json.dumps(offer).encode()))
+    print(
+        f"Match {offer['sha256'][:12]} on {offer['board']}, then hold Install on Buddy.",
+        flush=True,
+    )
+    await expect(0, 65)
+    for start in range(0, len(image), 1024):
+        chunk = image[start : start + 1024]
+        await asyncio.wait_for(send(session.pack(b"\x04" + chunk)), 18)
+        done = start + len(chunk)
+        if done % 4096 == 0 or done == len(image):
+            await expect(done, 25)
+        if done % 65536 == 0:
+            print(f"Written {done * 100 // len(image)}%", flush=True)
+    print(
+        "Image verified. Buddy is restarting. Check the device before resuming the bridge."
+    )
+
+
 async def relay(args):
     key = KEY.read_bytes()
     async with connect(args) as (challenge, reader, send):
@@ -326,6 +398,12 @@ async def relay(args):
         print(
             "Buddy authenticated via", "Wi-Fi" if args.wifi else "BLE", file=sys.stderr
         )
+        if getattr(args, "update", None):
+            with args.update.open("rb") as file:
+                image = file.read(16 * 1024 * 1024 + 1)
+            offer = firmware_offer(image, status)
+            await install_firmware(image, offer, session, reader, send)
+            return
         commands = controls(args)
         if getattr(args, "setup_wifi", False):
             if status.get("wifi") is False:
@@ -455,6 +533,12 @@ async def main():
         metavar="DEVICE_IP",
         help="Alternate BLE and Wi-Fi on live bridge disconnects, starting with BLE",
     )
+    parser.add_argument(
+        "--update",
+        type=Path,
+        metavar="FIRMWARE.BIN",
+        help="Install a matching production image over a paired connection",
+    )
     parser.add_argument("--setup-wifi", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--volume", type=int, metavar="0..100", choices=range(101))
@@ -472,6 +556,16 @@ async def main():
         help="Command to launch the bridge, before --stdio",
     )
     args = parser.parse_args()
+    if args.update and (
+        not (args.ble or args.wifi)
+        or args.check
+        or args.setup_wifi
+        or args.fallback_wifi
+        or args.bridge
+        or args.project
+        or controls(args)
+    ):
+        parser.error("Use --update only with --ble or --wifi and no other operations")
     if args.fallback_wifi and (
         not args.ble or args.check or args.setup_wifi or controls(args)
     ):
@@ -503,6 +597,12 @@ async def main():
         parser.error("Run setup separately from the bridge")
     if not KEY.is_file():
         parser.error("Pair first using --pair-ble or --pair PORT")
+    if args.update:
+        try:
+            await relay(args)
+        except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
+            parser.error(str(exc) or "Update timed out. Check Buddy before retrying.")
+        return
     if args.setup_wifi or controls(args):
         await relay(args)
         return

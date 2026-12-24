@@ -1,5 +1,6 @@
 #include "board.h"
 #include "link.h"
+#include "ota.h"
 #include "sound.h"
 #include "touch.h"
 #include "trust.h"
@@ -7,6 +8,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <TFT_eSPI.h>
+#include <esp_ota_ops.h>
 
 namespace {
 TFT_eSPI lcd;
@@ -677,6 +679,21 @@ void drawDashboard() {
 int panelMatches;
 bool checkPanel;
 #endif
+void drawUpdate() {
+  const int half = layout.half(), nav = layout.nav();
+  text("Firmware update", half, 28, white, 4);
+  text(board::name, half, 61, mint, bodyFont);
+  if (ota::writing()) {
+    text(String(ota::percent()) + "%", half, nav / 2 + 20, mint, 4);
+    text("Keep power connected", half, nav, white);
+    return;
+  }
+  text("Match on computer", half, nav / 2 + 2, dim);
+  text(ota::fingerprint(), half, nav / 2 + 36, white, 4);
+  button("Cancel", 10, nav, half - 13);
+  button("Hold: install", half + 3, nav, half - 13, mint);
+}
+
 void draw() {
   frameTime = millis();
   const int rows = layout.height() / board::displayStrips;
@@ -684,7 +701,9 @@ void draw() {
     canvas.setViewport(0, 0, layout.width(), rows);
     canvas.fillSprite(bg);
     canvas.setViewport(0, -top, layout.width(), layout.height());
-    if (menuOpen)
+    if (ota::active())
+      drawUpdate();
+    else if (menuOpen)
       drawSettings();
     else if (trustPage != Closed)
       drawTrust();
@@ -838,6 +857,18 @@ bool control(JsonObjectConst d) {
 }
 void tap(int x, int y, uint32_t duration) {
   dirty = true;
+  if (ota::active()) {
+    int half = layout.half(), nav = layout.nav();
+    if (!ota::writing() && y >= nav && y < nav + 41 && x >= 10 &&
+        x < layout.width() - 10) {
+      if (x < half - 3)
+        ota::decide(false);
+      else if (x >= half + 3 && duration >= 1000 &&
+               millis() - trustSince >= 1200)
+        ota::decide(true);
+    }
+    return;
+  }
   if (menuOpen) {
     settingsTap(x, y);
     return;
@@ -941,6 +972,22 @@ void linkEnded(Link link) {
 }
 static void handleMessage(Link link) {
   auto d = incoming->as<JsonObjectConst>();
+  if (d["cmd"] == "update") {
+    if (page == Home && !connected && !sleeping && !menuOpen && !waiting &&
+        !down && trustPage == Closed && ota::offer(d, link)) {
+      trustSince = millis();
+      dirty = true;
+    } else {
+      reply(link, R"({"ack":"update","ok":false})");
+    }
+    return;
+  }
+  if (ota::active() && d["cmd"] != "status"
+#ifdef BUDDY_BENCH
+      && d["cmd"] != "tap" && d["cmd"] != "panel"
+#endif
+  )
+    return;
   if (link == USB && d["cmd"] == "pair") {
     if (pairDevice(d)) {
       Serial.println("{\"ack\":\"pair\",\"ok\":true}");
@@ -976,6 +1023,9 @@ static void handleMessage(Link link) {
       s["probe"] = d["probe"].as<uint32_t>();
     s["ok"] = true;
     s["board"] = board::name;
+    s["ota_size"] = ota::capacity();
+    s["app_slot"] = esp_ota_get_running_partition()->label;
+    s["updating"] = ota::active();
     s["inverted"] = inverted;
     s["wireless"] = true;
     s["wifi"] = true;
@@ -1035,11 +1085,6 @@ static void handleMessage(Link link) {
     return;
   }
 #ifdef BUDDY_BENCH
-  if (link == USB && d["cmd"] == "bench_tcp") {
-    extern void benchTcp(const char *);
-    benchTcp(d["data"] | "");
-    return;
-  }
   if (link == USB && d["cmd"] == "compare_code") {
     Serial.println(trustPage == Compare && d["code"] == trust::code()
                        ? "MATCH"
@@ -1141,6 +1186,8 @@ template <typename Input> static bool receiveMessage(Input line, Link link) {
       handleMessage(link);
     return false;
   }
+  if (ota::active())
+    return false;
   bool changed = !connected || active != link;
   bool wasAlert = connected && (*state)["mood"] == "attention";
   String oldValue = reviewedItem(state->as<JsonObjectConst>());
@@ -1221,6 +1268,7 @@ void setup() {
   bool linksReady = displayReady && beginLinks();
 #endif
   if (!linksReady || !displayReady) {
+    ota::confirmBoot(false);
     if (!board::concurrentRadios && !bluetoothActive() && networkSaved())
       switchRadio();
     lcd.fillScreen(TFT_BLACK);
@@ -1238,10 +1286,17 @@ void setup() {
   ledcSetup(0, 5000, 8);
   ledcAttachPin(TFT_BL, 0);
   backlight();
+  ota::confirmBoot(hasTouch && sound::ready);
   Serial.println("ORC Buddy ready");
 }
 void loop() {
+  bool updating = ota::active();
   pollLinks();
+  ota::poll();
+  if (updating != ota::active()) {
+    down = false;
+    dirty = true;
+  }
   uint32_t now = millis();
   if (trustPage == Pair && trust::code().length())
     trustScreen(Compare);
