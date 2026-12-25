@@ -24,6 +24,18 @@ void checkRecentLayout(bool wide) {
 }
 
 int main() {
+  assert(cacheWindow(100, 0) == CacheWindow::Unknown);
+  assert(cacheWindow(0, 100) == CacheWindow::Unknown);
+  assert(cacheWindow(99, 100) == CacheWindow::Open);
+  assert(cacheWindow(100, 100) == CacheWindow::MayBeCold);
+  assert(cacheWindow(101, 100) == CacheWindow::MayBeCold);
+  assert(cachePercent(0, 0) == -1);
+  assert(cachePercent(1, 0) == -1);
+  assert(cachePercent(2, 1) == -1);
+  assert(cachePercent(0, 100) == 0);
+  assert(cachePercent(900, 1200) == 75);
+  assert(cachePercent(55043536, 55731585) == 99);
+  assert(cachePercent(5000000000ULL, 10000000000ULL) == 50);
   checkRecentLayout(true);
   checkRecentLayout(false);
   FeedSelection selection;

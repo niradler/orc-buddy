@@ -665,6 +665,29 @@ int sessionRequest() {
   return -1;
 }
 
+CacheWindow rowWindow(JsonObjectConst row) {
+  uint32_t now = (*state)["t"] | 0U;
+  if (now)
+    now += (millis() - received) / 1000;
+  return cacheWindow(now, row["cold_after"] | 0U);
+}
+
+String cacheHeading(JsonObjectConst row) {
+  if (!row["cached"].is<uint64_t>())
+    return "Cached";
+  int pct =
+      cachePercent(row["cached"].as<uint64_t>(), row["tokens"].as<uint64_t>());
+  return pct < 0 ? String("Cached") : "Cached " + String(pct) + "%";
+}
+
+const char *cacheHint(CacheWindow window) {
+  if (window == CacheWindow::Open)
+    return "In window";
+  if (window == CacheWindow::MayBeCold)
+    return "May be cold";
+  return layout.wide ? "Expiry unknown" : "Expiry ?";
+}
+
 void sessionDetails() {
   const int w = layout.width(), nav = layout.nav(), half = layout.half();
   const int top = layout.wide ? 37 : 62;
@@ -683,21 +706,30 @@ void sessionDetails() {
        ML_DATUM);
   text(age, w - 21, nav - 70, dim, 2, MR_DATUM);
   String session = tokenText(row["tokens"]);
-  String daily = tokenText((*state)["tokens_today"]);
-  const int left = daily.length() ? (half + 12) / 2 : half;
+  String cached = tokenText(row["cached"]);
+  CacheWindow window = rowWindow(row);
+  uint16_t color = window == CacheWindow::Open        ? mint
+                   : window == CacheWindow::MayBeCold ? amber
+                                                      : dim;
+  const int left = (half + 12) / 2;
   text("Session tokens", left, nav - 46, dim);
   text(session.length() ? session : String("No data"), left, nav - 25, white,
        bodyFont);
-  if (daily.length()) {
-    canvas.drawFastVLine(half, nav - 51, 33, divider);
-    text("Tokens today", w - left, nav - 46, dim);
-    text(daily, w - left, nav - 25, mint, bodyFont);
-  }
+  canvas.drawFastVLine(half, nav - 51, 33, divider);
+  text(cacheHeading(row), w - left, nav - 46, color);
+  text(cached.length() ? cached : String("No data"), w - left, nav - 25, color,
+       bodyFont);
   button("Sessions", 10, nav, layout.prevX() - 16);
-  if (sessionRequest() >= 0)
+  if (sessionRequest() >= 0) {
     button("View request", layout.prevX(), nav, w - layout.prevX() - 10, amber);
-  else
+  } else {
+    if (cached.length()) {
+      const int space = layout.nextX() - layout.prevX();
+      text(fit(cacheHint(window), space - 4), layout.prevX() + space / 2 - 3,
+           nav + 20, color);
+    }
     button("Home", layout.nextX(), nav, w - layout.nextX() - 10);
+  }
 }
 int linkedRequest() {
   const char *id = news()[notice]["request"] | "";
@@ -1494,7 +1526,7 @@ static void handleMessage(Link link) {
     return;
   }
   if (d["cmd"] == "status") {
-    StaticJsonDocument<1280> s;
+    StaticJsonDocument<1536> s;
     s["ack"] = "status";
     if (link == USB && d["probe"].is<uint32_t>())
       s["probe"] = d["probe"].as<uint32_t>();
@@ -1576,6 +1608,15 @@ static void handleMessage(Link link) {
         auto row = sessionsList()[0];
         s["session_tokens"] = row["tokens"];
         s["session_label"] = tokenText(row["tokens"]);
+        s["cached_tokens"] = row["cached"];
+        s["cached_label"] = tokenText(row["cached"]);
+        s["cache_heading"] = cacheHeading(row);
+        s["cache_hint"] = cacheHint(rowWindow(row));
+        int measured = 0;
+        for (auto entry : sessionsList())
+          if (entry["cached"].is<uint64_t>())
+            ++measured;
+        s["cache_rows"] = measured;
         s["focus_state"] = row["state"];
         s["focus_title_len"] = strlen(row["name"] | "");
       }
