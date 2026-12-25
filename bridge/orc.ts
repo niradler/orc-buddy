@@ -117,7 +117,16 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
     baseUrl,
     headers,
     client,
-    sessions: async () => unwrap(await client.sessions.live()).sessions,
+    sessions: async () => unwrap(await client.sessions.live({ active: true })).sessions,
+    recentSessions: async (projectId?: string | null) => {
+      // History is ordered by last activity. The public API has no project filter.
+      const recent = unwrap(
+        await client.sessions.live({ active: false, limit: projectId ? 500 : 30 }),
+      );
+      return recent.sessions
+        .filter((s) => !s.hidden && !s.automatic && (!projectId || s.project_id === projectId))
+        .slice(0, 15);
+    },
     notifications: async (query: { project_id?: string } = {}) =>
       unwrap(await client.notifications.list({ limit: 50, ...query })),
     humanRequests: async () => unwrap(await client.humanRequests.list()),

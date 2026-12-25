@@ -64,6 +64,7 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
   });
 
   let sessions: Awaited<ReturnType<BuddyApi["sessions"]>> = [];
+  let history: typeof sessions = [];
   let notifications: Awaited<ReturnType<BuddyApi["notifications"]>> = {
     notifications: [],
     unread: 0,
@@ -120,6 +121,7 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
       sessions: projectId
         ? sessions.filter((session) => session.project_id === projectId)
         : sessions,
+      history: projectId ? history.filter((s) => s.project_id === projectId) : history,
       notifications: notifications.notifications,
       humanRequests: projectId
         ? humanRequests.filter((request) => request.input.project_id === projectId)
@@ -153,7 +155,7 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
             scheduleRefresh();
           });
       }
-      const [sessionRows, notificationPage, requests, waiting, projectRows, tokens] =
+      const [sessionRows, notificationPage, requests, waiting, projectRows, tokens, recentRows] =
         await Promise.all([
           api.sessions(),
           api.notifications(projectId ? { project_id: projectId } : {}),
@@ -161,8 +163,10 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
           api.chatWaiting(),
           api.projects(),
           projectId ? null : api.tokensToday().catch(() => null),
+          api.recentSessions(projectId).catch(() => []),
         ]);
-      sessions = sessionRows;
+      sessions = sessionRows.filter((s) => !s.hidden && !s.automatic);
+      history = recentRows;
       notifications = notificationPage;
       humanRequests = requests;
       projects = projectRows;
@@ -194,20 +198,7 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
       );
 
       const snapshot = compose();
-      while (
-        Buffer.byteLength(encodeLine(snapshot)) > BUDDY_MAX_LINE_BYTES &&
-        snapshot.needs_you.length
-      )
-        snapshot.needs_you.pop();
-      // Keep links valid after fitting a large queue onto the device.
-      for (const n of snapshot.recent) {
-        if (n.request && !snapshot.needs_you.some((r) => r.id === n.request)) delete n.request;
-      }
-      while (
-        Buffer.byteLength(encodeLine(snapshot)) > BUDDY_MAX_LINE_BYTES &&
-        snapshot.recent.length
-      )
-        snapshot.recent.pop();
+      fitDeviceSnapshot(snapshot);
       if (!last || !snapshotBodyEqual(last, snapshot) || Date.now() - sentAt >= keepaliveMs - 100) {
         send(snapshot);
         sentAt = Date.now();
@@ -413,4 +404,28 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
   await refresh();
   log(`bridge up on ${transport.label} → ${api.baseUrl}`);
   return { stop, snapshot: () => last, done };
+}
+
+// The smallest profile parses in place with 1024 ArduinoJson slots.
+// Keep complete requests and pinned work ahead of optional history.
+function slots(value: unknown): number {
+  if (!value || typeof value !== "object") return 0;
+  let count = 0;
+  for (const child of Object.values(value)) count += 1 + slots(child);
+  return count;
+}
+export function fitDeviceSnapshot(snapshot: BuddySnapshot): void {
+  const rows = snapshot.activity ?? [];
+  const pinned = snapshot.sessions.working + snapshot.sessions.waiting;
+  while (slots(snapshot) > 1024 || Buffer.byteLength(encodeLine(snapshot)) > BUDDY_MAX_LINE_BYTES) {
+    if (rows.length > pinned) rows.pop();
+    else if (snapshot.recent.length) snapshot.recent.pop();
+    else if (snapshot.needs_you.length) snapshot.needs_you.pop();
+    else if (rows.length) rows.pop();
+    else throw new Error("Snapshot exceeds the device limits");
+  }
+  const visible = new Set(snapshot.needs_you.map((r) => r.id));
+  for (const row of [...rows, ...snapshot.recent]) {
+    if (row.request && !visible.has(row.request)) delete row.request;
+  }
 }

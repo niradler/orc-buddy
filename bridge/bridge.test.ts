@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { type BuddyTransport, runBridge } from "./bridge.js";
+import { type BuddyTransport, fitDeviceSnapshot, runBridge } from "./bridge.js";
 import type { BuddyApi, ChatWaitingEntry } from "./orc.js";
 import { sseStream } from "./orc.js";
 import type { BuddySnapshot } from "./protocol.js";
@@ -61,6 +61,7 @@ function fakeApi(state: FakeState) {
     headers: {},
     client: {},
     sessions: async () => state.sessions,
+    recentSessions: async () => [],
     notifications: async () => state.notifications,
     humanRequests: async () => state.humanRequests,
     chatWaiting: async () => state.waiting,
@@ -164,6 +165,10 @@ describe("runBridge", () => {
       waiting: [],
     });
     api.quotas = mock(async () => []);
+    api.recentSessions = async () =>
+      [{ id: "foreign", project_id: "p2", agent: "codex" }] as Awaited<
+        ReturnType<BuddyApi["sessions"]>
+      >;
     const bridge = await runBridge({ api, transport, projectId: "p1" });
     transport.emit({ cmd: "respond", id: "foreign", decision: "approve" });
     transport.emit({ cmd: "answer", id: "multi", choice: "A" });
@@ -173,10 +178,48 @@ describe("runBridge", () => {
     expect(calls.markRead).not.toHaveBeenCalled();
     expect(transport.sent.filter((x) => (x as { ok?: boolean }).ok === false)).toHaveLength(3);
     expect(bridge.snapshot()?.tokens_today).toBeNull();
+    expect(bridge.snapshot()?.activity).toEqual([]);
     expect(api.quotas).not.toHaveBeenCalled();
     expect(bridge.snapshot()?.limits).toBeUndefined();
     await bridge.stop();
   });
+  test("a finished session stays visible after the live feed empties", async () => {
+    mockFetch();
+    const transport = fakeTransport();
+    const row = {
+      id: "s",
+      agent: "codex",
+      name: "Build report",
+      status: "running",
+      created_at: new Date(NOW).toISOString(),
+      tokens_used: 123,
+    };
+    const state: FakeState = {
+      sessions: [row],
+      notifications: { notifications: [], unread: 0, has_more: false },
+      humanRequests: [],
+      waiting: [],
+    };
+    const { api } = fakeApi(state);
+    api.recentSessions = async () => [row] as Awaited<ReturnType<BuddyApi["sessions"]>>;
+    const bridge = await runBridge({ api, transport, debounceMs: 5, keepaliveMs: 20 });
+    try {
+      expect(bridge.snapshot()?.activity?.[0]?.state).toBe("Working");
+      state.sessions = [];
+      await Bun.sleep(65);
+      expect(bridge.snapshot()?.sessions.working).toBe(0);
+      expect(bridge.snapshot()?.activity).toHaveLength(1);
+      expect(bridge.snapshot()?.activity?.[0]).toMatchObject({
+        id: "s",
+        name: "Build report",
+        state: "Idle",
+        tokens: 123,
+      });
+    } finally {
+      await bridge.stop();
+    }
+  });
+
   test("sends an initial snapshot and keepalives refresh t", async () => {
     mockFetch();
     const transport = fakeTransport();
@@ -455,4 +498,43 @@ describe("sseStream", () => {
       { event: "ready", data: "{}" },
     ]);
   });
+});
+
+test("full device queues preserve pinned work and fit the compact board", () => {
+  const snapshot: BuddySnapshot = {
+    v: 1,
+    t: 0,
+    mood: "attention",
+    sessions: { total: 17, working: 17, waiting: 0 },
+    tokens_today: null,
+    unread: 50,
+    needs_you: Array.from({ length: 20 }, (_, i) => ({
+      id: String(i),
+      kind: "question",
+      title: "request",
+      project: null,
+      hint: "select",
+      actionable: true,
+      choices: Array(20).fill("long".repeat(48)),
+    })),
+    recent: Array.from({ length: 50 }, (_, i) => ({
+      id: String(i),
+      line: "notice",
+      unread: true,
+      request: "19",
+    })),
+    activity: Array.from({ length: 17 }, (_, i) => ({
+      id: String(i),
+      name: "test",
+      agent: "codex",
+      state: "Working",
+      tokens: 0,
+      request: "19",
+    })),
+  };
+  fitDeviceSnapshot(snapshot);
+  expect(snapshot.activity).toHaveLength(17);
+  expect(snapshot.activity?.[0]?.request).toBeUndefined();
+  expect(Buffer.byteLength(JSON.stringify(snapshot)) + 1).toBeLessThanOrEqual(65536);
+  expect(snapshot.needs_you.length).toBeGreaterThan(0);
 });

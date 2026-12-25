@@ -61,6 +61,10 @@ export const BuddySnapshotSchema = z
       .array(
         z
           .object({
+            id: z.string().min(1).max(128).optional(),
+            at: z.number().int().nonnegative().optional(),
+            model: z.string().max(64).optional(),
+            request: z.string().max(300).optional(),
             name: z.string().max(72),
             agent: z.string().max(24),
             state: z.enum(["Waiting", "Working", "Idle", "Error"]),
@@ -68,7 +72,6 @@ export const BuddySnapshotSchema = z
           })
           .strict(),
       )
-      .max(10)
       .optional(),
     latest: z.number().int().nonnegative().optional(),
     sessions: z

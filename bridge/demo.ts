@@ -18,9 +18,43 @@ const pending = BuddySnapshotSchema.parse({
     { provider: "Alibaba", window: "", used: null, reset: null, status: "signed_out" },
   ],
   activity: [
-    { name: "Review test results", agent: "Claude", state: "Waiting", tokens: 8000 },
-    { name: "Theme options", agent: "Codex", state: "Waiting", tokens: 7100 },
-    { name: "Build firmware", agent: "Codex", state: "Working", tokens: 27000 },
+    {
+      id: "tests",
+      request: "demo-tests",
+      model: "Example A",
+      at: Math.floor(Date.now() / 1000),
+      name: "Review test results",
+      agent: "Claude",
+      state: "Waiting",
+      tokens: 8000,
+    },
+    {
+      id: "theme",
+      request: "demo-theme",
+      model: "Example B",
+      at: Math.floor(Date.now() / 1000),
+      name: "Theme options",
+      agent: "Codex",
+      state: "Waiting",
+      tokens: 7100,
+    },
+    {
+      id: "build",
+      model: "Example C",
+      at: Math.floor(Date.now() / 1000),
+      name: "Build firmware",
+      agent: "Codex",
+      state: "Working",
+      tokens: 27000,
+    },
+    ...Array.from({ length: 12 }, (_, i) => ({
+      id: String(i),
+      agent: "Codex",
+      name: `Review changes ${String(i + 1)}`,
+      state: i === 1 ? "Error" : "Idle",
+      at: Math.floor(Date.now() / 1000) - (i + 1) * 300,
+      tokens: 10000 * i,
+    })),
   ],
   unread: 1,
   tokens_today: 42100,
@@ -71,7 +105,7 @@ function handle(value: unknown) {
   if (ok) {
     pending.needs_you.splice(index, 1);
     pending.activity = pending.activity?.filter((_row, i) => i !== index) ?? [];
-    pending.sessions.total = pending.activity.length;
+    pending.sessions.total = pending.needs_you.length + pending.sessions.working;
     pending.recent = pending.recent.filter((n) => n.request !== cmd.id);
     pending.unread = pending.recent.length;
     console.error(

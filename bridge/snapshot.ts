@@ -31,6 +31,7 @@ export type SnapshotInput = {
   /** Unix milliseconds. */
   now: number;
   sessions: LiveSession[];
+  history?: LiveSession[];
   notifications: OrcNotification[];
   humanRequests: HumanRequest[];
   chatPending: ChatPendingRequest[];
@@ -192,12 +193,21 @@ function nativeItems(
 ): BuddyNeedsYou[] {
   const covered = new Set<string>();
   for (const request of requests) {
-    if (request.status === "pending") covered.add(request.input.origin.session_id);
+    if (request.status === "pending") {
+      covered.add(request.input.origin.session_id);
+      if (request.input.origin.chat_thread_id) covered.add(request.input.origin.chat_thread_id);
+    }
   }
   for (const request of pending) covered.add(request.threadId);
   const items: BuddyNeedsYou[] = [];
   for (const session of sessions) {
-    if (!sessionWaiting(session) || covered.has(session.id)) continue;
+    if (
+      !sessionWaiting(session) ||
+      covered.has(session.id) ||
+      (session.session_id && covered.has(session.session_id)) ||
+      (session.chat_thread_id && covered.has(session.chat_thread_id))
+    )
+      continue;
     const reason = session.waiting_for?.reason;
     items.push({
       id: `native:${session.id}`,
@@ -218,9 +228,6 @@ function nativeItems(
 
 export function composeSnapshot(input: SnapshotInput): BuddySnapshot {
   const { now, sessions, notifications, humanRequests, chatPending, projects } = input;
-  const working = sessions.filter(sessionWorking).length;
-  const waiting = sessions.filter(sessionWaiting).length;
-
   const needsYou = [
     ...humanRequestItems(humanRequests, projects),
     ...chatItems(chatPending, projects),
@@ -229,6 +236,61 @@ export function composeSnapshot(input: SnapshotInput): BuddySnapshot {
   // Actionable first, then the rest; the device shows the head of the list.
   needsYou.sort((a, b) => Number(b.actionable) - Number(a.actionable));
 
+  const visibleRequests = needsYou.slice(0, 20);
+  const live = new Set(sessions.map((s) => s.id));
+  const byId = new Map(
+    (input.history ?? []).filter((s) => !s.hidden && !s.automatic).map((s) => [s.id, s]),
+  );
+  for (const s of sessions) byId.set(s.id, s);
+  const requestFor = (s: LiveSession) =>
+    visibleRequests.find((r) => {
+      if (r.id === `native:${s.id}`) return true;
+      const origin = humanRequests.find((h) => h.id === r.id)?.input.origin;
+      if (origin)
+        return (
+          origin.session_id === s.id ||
+          (!!s.session_id && origin.session_id === s.session_id) ||
+          (!!s.chat_thread_id && origin.chat_thread_id === s.chat_thread_id)
+        );
+      return (
+        !!s.chat_thread_id &&
+        chatPending.some(
+          (c) => c.threadId === s.chat_thread_id && r.id === `chat:${c.runId}:${c.requestId}`,
+        )
+      );
+    })?.id;
+  const ranked = [...byId.values()]
+    .map((s) => {
+      const request = requestFor(s);
+      const state =
+        request || (live.has(s.id) && sessionWaiting(s))
+          ? ("Waiting" as const)
+          : live.has(s.id) && sessionWorking(s)
+            ? ("Working" as const)
+            : s.status === "error"
+              ? ("Error" as const)
+              : ("Idle" as const);
+      const stamp = Date.parse(s.last_activity_at ?? s.created_at);
+      return {
+        id: s.id,
+        at: Number.isFinite(stamp) ? Math.max(0, Math.floor(stamp / 1000)) : 0,
+        name: (s.name || s.task?.title || s.agent).slice(0, 72),
+        agent: s.agent.slice(0, 24),
+        ...(s.model ? { model: s.model.slice(0, 64) } : {}),
+        ...(request ? { request } : {}),
+        state,
+        tokens: s.tokens_used ?? null,
+      };
+    })
+    .sort((a, b) => b.at - a.at);
+  // Pin current work even if it started before all fifteen recent sessions.
+  const priority = { Waiting: 0, Working: 1, Error: 2, Idle: 2 };
+  const activity = ranked
+    .filter((row, i) => i < 15 || priority[row.state] < 2)
+    .sort((a, b) => priority[a.state] - priority[b.state]);
+  const working = activity.filter((r) => r.state === "Working").length;
+  const waiting = activity.filter((r) => r.state === "Waiting").length;
+
   let mood: BuddyMood = "idle";
   if (needsYou.length > 0) mood = "attention";
   else if (working > 0) mood = "busy";
@@ -236,7 +298,6 @@ export function composeSnapshot(input: SnapshotInput): BuddySnapshot {
   else if ((input.celebrateUntil ?? 0) > now) mood = "celebrate";
 
   const isUnread = (n: OrcNotification) => n.read_at === null && n.dismissed_at === null;
-  const visibleRequests = needsYou.slice(0, 20);
   const recent = [...notifications]
     .sort((a, b) => Number(isUnread(b)) - Number(isUnread(a)) || b.created_at - a.created_at)
     .slice(0, Math.min(50, Math.max(6, input.unread)))
@@ -263,27 +324,7 @@ export function composeSnapshot(input: SnapshotInput): BuddySnapshot {
     ...(input.computer ? { computer: input.computer } : {}),
     ...(input.limits?.length ? { limits: input.limits } : {}),
     latest: Math.max(0, ...notifications.map((n) => Math.floor(n.created_at / 1000))),
-    activity: [...sessions]
-      .sort(
-        (a, b) =>
-          Number(sessionWaiting(b)) - Number(sessionWaiting(a)) ||
-          Number(sessionWorking(b)) - Number(sessionWorking(a)) ||
-          Date.parse(b.last_activity_at ?? b.created_at) -
-            Date.parse(a.last_activity_at ?? a.created_at),
-      )
-      .slice(0, 10)
-      .map((s) => ({
-        name: (s.name || s.agent).slice(0, 72),
-        agent: s.agent.slice(0, 24),
-        state: sessionWaiting(s)
-          ? "Waiting"
-          : sessionWorking(s)
-            ? "Working"
-            : s.status === "error"
-              ? "Error"
-              : "Idle",
-        tokens: s.tokens_used ?? null,
-      })),
+    activity,
     sessions: { total: sessions.length, working, waiting },
     needs_you: visibleRequests,
     recent,

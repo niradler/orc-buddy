@@ -268,8 +268,8 @@ describe("composeSnapshot", () => {
 test("shows the busiest sessions first, without transcripts, and only links matching pending requests", () => {
   const snapshot = compose({
     sessions: [
-      session({ name: "quiet" }),
-      session({ status: "running", name: "busy" }),
+      session({ id: "s3", session_id: "quiet", name: "quiet" }),
+      session({ id: "s2", session_id: "busy", status: "running", name: "busy" }),
       session({ waiting_for_human: true, name: "blocked" }),
     ],
     humanRequests: [approvalRequest()],
@@ -281,6 +281,9 @@ test("shows the busiest sessions first, without transcripts, and only links matc
   });
   expect(snapshot.activity?.map((x) => x.state)).toEqual(["Waiting", "Working", "Idle"]);
   expect(snapshot.activity?.[0]).toEqual({
+    id: "s1",
+    at: NOW / 1000,
+    request: "req1",
     name: "blocked",
     agent: "claude",
     state: "Waiting",
@@ -289,4 +292,45 @@ test("shows the busiest sessions first, without transcripts, and only links matc
   expect(snapshot.recent.map((x) => x.request)).toEqual(["req1", undefined]);
   expect(snapshot.latest).toBe(Math.floor(NOW / 1000));
   expect(snapshot.limits?.[0]?.used).toBe(54);
+});
+
+test("idle history survives the last live session without waking Buddy", () => {
+  const history = Array.from({ length: 19 }, (_, i) =>
+    session({
+      id: `h${i}`,
+      status: "stopped",
+      model: "example",
+      last_activity_at: new Date(NOW - i * 1000).toISOString(),
+    }),
+  );
+  const snapshot = compose({
+    history: [
+      session({ id: "hidden", hidden: true }),
+      session({ id: "job", automatic: true }),
+      ...history.reverse(),
+    ],
+  });
+  expect(snapshot.activity?.length).toBe(15);
+  expect(snapshot.activity?.[0]).toMatchObject({
+    id: "h0",
+    state: "Idle",
+    model: "example",
+    at: NOW / 1000,
+  });
+  expect(snapshot.activity?.[14]?.id).toBe("h14");
+  expect(snapshot.mood).toBe("idle");
+  expect(snapshot.sessions).toEqual({ total: 0, working: 0, waiting: 0 });
+});
+test("parallel work is pinned, deduplicated and counted once even when waiting", () => {
+  const sessions = Array.from({ length: 17 }, (_, i) =>
+    session({ id: `w${i}`, status: "running", waiting_for_human: i === 16 }),
+  );
+  const snapshot = compose({ sessions, history: [session({ id: "w0", status: "idle" })] });
+  expect(snapshot.activity?.length).toBe(17);
+  expect(snapshot.activity?.[0]).toMatchObject({
+    id: "w16",
+    state: "Waiting",
+    request: "native:w16",
+  });
+  expect(snapshot.sessions).toEqual({ total: 17, working: 16, waiting: 1 });
 });
