@@ -3,6 +3,8 @@
 #include "../src/mic_wake.h"
 #include "../src/ota_timing.h"
 #include "../src/recent.h"
+#define BUDDY_BOARD "fnk0104b"
+#include "../src/release.h"
 #include "../src/settings.h"
 #include "../src/switch.h"
 #include <cassert>
@@ -122,6 +124,19 @@ void checkAppearance() {
 }
 
 int main() {
+  assert(!firmware::newer(firmware::number, 0));
+  assert(!firmware::newer(firmware::number + 1, firmware::number + 1));
+  assert(!firmware::newer(firmware::number + 1, firmware::number + 2));
+  assert(firmware::newer(firmware::number + 2, firmware::number + 1));
+  assert(firmware::hasPower(true, 0));
+  assert(!firmware::hasPower(false, 3749));
+  assert(firmware::hasPower(false, 3750));
+  assert(!firmware::hasPower(false, 4351));
+  assert(!firmware::idleHome(59999, 0, 59000, false));
+  assert(firmware::idleHome(60000, 0, 59000, false));
+  assert(!firmware::idleHome(60000, 0, 59000, true));
+  assert(!firmware::idleHome(60000, 0, 30000, false));
+  assert(firmware::idleHome(59999, UINT32_MAX, 59999, false));
   for (uint32_t start : {0U, 5000U, UINT32_MAX - 100U}) {
     assert(ota::secondsLeft(start, start) == 180);
     assert(ota::secondsLeft(start + 60000, start) == 120);

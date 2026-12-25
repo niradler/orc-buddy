@@ -49,6 +49,19 @@ The optional check requires pyserial. It verifies the local build and the runnin
 
 Tap **ORC** to open [Settings](../README.md#device-settings). Choose **Rotate** or **Invert colors** and tap **Back** when finished. Brightness starts at 50% on a fresh install. Rotation, inversion and the selected brightness survive restarts and normal firmware updates. If the display is blank or distorted, verify the panel and wiring before changing profiles. Both CYD profiles use the same MCU and a successful upload cannot distinguish them.
 
+## Prepare a signed automatic update
+
+The release owner uses PowerShell 7.2 or later on Windows and the project's Python environment. Keep signing separate from operating a bridge. The public key in `src/release_key.inc` is shared by the bridge and firmware. An empty string disables automatic updates.
+
+* For a new publisher only, run `./sign-release.ps1 -Initialize` once from a trusted checkout. This creates a P-256 key protected by Windows DPAPI for the current user in `~/.orc/buddy-release.dpapi`. The tool refuses to replace an existing key or pin. Protect the signing account and preserve its recovery material privately. Other processes running under that account can use DPAPI too. Never distribute the private file.
+* Ship the public pin to devices and bridges through a trusted initial installation. A key change requires another trusted installation. Increment `BUDDY_RELEASE` in `src/release.h` before each stable release. Release numbers are positive 32-bit integers and must increase even for a replacement build.
+* Build clean production profiles with bench flags unset. For each profile run the local image check, then `./sign-release.ps1 -Board fnk0104b -Python ./.venv/Scripts/python.exe` with the matching board name. The signer checks the production marker, release identity, pin, image size and checksum. It writes `buddy-fnk0104b.bin` and `buddy-fnk0104b.json` under `.pio/build/fnk0104b/`. Use the corresponding pairs for CYD.
+* After review, attach both files for each supported board to the same stable GitHub release in `niradler/orc-buddy`. Use a tag such as `v1.2.3`. The script never publishes. Never include a bootloader, partition image or credentials in an OTA asset.
+
+Before rollout, test on a spare board with a separate signing identity. Verify manual mode, opt-in, revocation, a different paired computer, an interrupted write, a newer valid release and a reboot into the opposite slot. Never use a test signing key for release builds.
+
+For GitHub Actions signing, the repository secret `BUDDY_RELEASE_SIGNING_KEY` holds Base64-encoded PKCS#8 DER. Only a trusted release job should receive it. Import it in memory, compare the derived public key with the checked-in pin, and sign the [canonical manifest](protocol.md#signed-automatic-updates). Never give the secret to pull-request code or include it in commands, logs, caches or artifacts. The bridge needs only the public pin. The local signing tool uses Windows DPAPI and never calls GitHub. Keep separate recovery material because GitHub only returns secret metadata.
+
 ## Install a Freenove release bundle
 
 Use the FNK0104B bundle from [Releases](https://github.com/niradler/orc-buddy/releases) only with that board. Classic ESP32 uses a different bootloader offset. Use the source instructions above for CYD.

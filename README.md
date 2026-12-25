@@ -113,7 +113,7 @@ Stop any running bridge first. Keep only the target Buddy powered during Bluetoo
 
 Buddy remembers up to four computers. Reconnecting uses the same entry. A legacy **USB computer** entry learns the computer name on its next authenticated wireless feed when the name is unique. Plugging a cable in does not pair a computer.
 
-On Freenove, open **ORC** → **Pairing** to see names and connection status. The active computer is highlighted. Tap a name to switch when its next valid snapshot arrives. Keep using the current feed while the other computer is offline. Tap **Cancel** on the waiting row to stay on the current computer. Tap **…** and hold **Forget** to revoke access. On CYD, stop the previous bridge before switching and tap the name to open **Forget**.
+On Freenove, open **ORC** → **Pairing** to see names and connection status. The active computer is highlighted. Tap a name to switch when its next valid snapshot arrives. Keep using the current feed while the other computer is offline. Tap **Cancel** on the waiting row to stay on the current computer. Tap **…** to manage a computer. On CYD, stop the previous bridge before switching and tap the name to manage it. To revoke access, choose **Forget computer** if shown, then hold **Forget**.
 
 If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
 
@@ -134,6 +134,18 @@ On **CYD**, saving a network restarts Buddy in Wi-Fi mode. Read its IP on Home a
 For automatic recovery on a trusted network with Freenove, run `python radio.py --ble --fallback-wifi <device-ip>`. The bridge starts on Bluetooth. After a disconnect or timeout it tries the other link, authenticates again and stays on the working link. It never retries a tap across connections. Check ORC before repeating an interrupted decision. Bluetooth discovery and timeouts can take tens of seconds. Use Wi-Fi directly if Bluetooth is unreliable.
 
 Use one bridge per trusted computer on Freenove and only one bridge at a time on CYD. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
+
+### Automatic updates from a trusted computer
+
+Automatic updates are off by default. First install firmware with a trusted release public key using USB or the [manual OTA procedure](#update-firmware-over-the-air). Run the wireless PC bridge from the matching checkout. Builds with an empty `src/release_key.inc` and bench builds support manual updates only.
+
+1. On Buddy, open **ORC → Pairing**. Tap **…** next to the chosen computer on Freenove or tap the computer name on CYD.
+2. Hold **On 1s** and release. Check that **Auto updates: On** appears. This selects one computer and replaces any previous selection. It uses the existing pairing key.
+3. To stop automatic updates, hold **Off 1s** on that screen. Forgetting the computer or replacing the pairings over USB also revokes access.
+
+The active wireless bridge checks [Buddy releases](https://github.com/niradler/orc-buddy/releases) on an eligible dashboard refresh, at most once every six hours while the process runs. Only the latest stable release with a valid signature, a newer release number and a matching board image qualifies. A beta or a ZIP with a checksum alone cannot install automatically. The PC downloads and verifies the candidate while the dashboard stays connected.
+
+Buddy rechecks permission and the release signature before it writes. It waits for Home, a minute without touch, a fresh feed, no active work, unread alerts or pending actions, and working touch and audio. Freenove also requires a USB data host or an estimated battery voltage of 3.75–4.35 V. Keep power connected during the update. The bridge reconnects and checks the running release, build and slot. If a write fails, that release number is blocked from automatic retry. Check the device before using manual recovery. See [preparing signed releases](docs/firmware.md#prepare-a-signed-automatic-update).
 
 ### Update firmware over the air
 

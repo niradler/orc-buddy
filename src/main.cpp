@@ -4,6 +4,7 @@
 #include "link.h"
 #include "ota.h"
 #include "recent.h"
+#include "release.h"
 #include "settings.h"
 #include "sound.h"
 #include "touch.h"
@@ -66,7 +67,7 @@ int quotaIndex = 0, sessionIndex = 0, providerStart = 0;
 String savedQuota, selectedSession;
 int recentPage = 0;
 bool inverted = board::defaultInverted;
-enum TrustPage { Closed, List, Pair, Compare, Forget };
+enum TrustPage { Closed, List, Pair, Compare, Forget, Manage };
 TrustPage trustPage = Closed;
 int selectedPC = -1;
 uint32_t trustSince = 0;
@@ -887,6 +888,23 @@ void drawTrust() {
     return;
   }
   int mid = y / 2 + 8;
+  if (trustPage == Manage) {
+    bool enabled = trust::autoUpdates(selectedPC);
+    text(fit(trust::nameAt(selectedPC), w - 20, bodyFont), half, 44,
+         ui.foreground, bodyFont);
+    text(enabled ? "Auto updates: On" : "Auto updates: Off", half, 76,
+         enabled ? ui.success : ui.foreground, 4);
+    text(enabled ? "Signed releases while idle" : "Enable for this PC only",
+         half, 105, ui.dim);
+    button("Forget computer", 10, y - 54, w - 20);
+    button("Back", 10, y, half - 13);
+    button(enabled ? "Off  1s" : "On  1s", half + 3, y, half - 13, ui.progress);
+    if (down && startX >= half + 3 && startY >= y)
+      box(half + 3, y + 43,
+          int(min(1000U, frameTime - pressed) * (half - 13) / 1000), 3,
+          ui.foreground, 1);
+    return;
+  }
   if (trustPage == Pair) {
     text("Ready to pair", half, mid - 48, ui.foreground, 4);
     text("On your computer, run", half, mid - 12, ui.dim);
@@ -939,13 +957,31 @@ void trustTap(int x, int y, uint32_t duration) {
         dirty = true;
       } else {
         selectedPC = i;
-        trustScreen(Forget);
+        trustScreen(firmware::configured ? Manage : Forget);
       }
     }
     return;
   }
+  if (trustPage == Manage && y >= nav - 54 && y < nav - 13 && x >= 10 &&
+      x < layout.width() - 10) {
+    trustScreen(Forget);
+    return;
+  }
   if (y < nav || y >= nav + 41 || x < 10 || x >= layout.width() - 10)
     return;
+  if (trustPage == Manage) {
+    if (x < half - 3)
+      trustScreen(List);
+    else if (x >= half + 3 && duration >= 1000 &&
+             millis() - trustSince >= 1200) {
+      if (!trust::setAutoUpdates(selectedPC, !trust::autoUpdates(selectedPC))) {
+        trustScreen(Closed);
+        message("Could not save");
+      }
+      trustSince = millis();
+    }
+    return;
+  }
   if (trustPage == List) {
     if (x < half - 3) {
       trustScreen(Closed);
@@ -1585,13 +1621,45 @@ void linkEnded(Link link) {
     requestCopy = "";
   }
 }
+static bool autoUpdateReady(Link link) {
+#ifdef BUDDY_BENCH
+  return false;
+#else
+  const int pc = inboundComputer();
+  if (!firmware::configured || link == USB || !connected || active != link ||
+      displayedComputer != pc || pc != connectedComputer() ||
+      !trust::autoUpdates(pc) || !hasTouch || !sound::ready || page != Home ||
+      sleeping || menuOpen || waiting || down || uncertain ||
+      trustPage != Closed || ota::active() ||
+      !firmware::idleHome(millis(), lastInteraction, received, idle.busy))
+    return false;
+  for (const auto &id : submitted)
+    if (id.length())
+      return false;
+#ifdef BUDDY_BATTERY
+  const bool usb = Serial.isPlugged();
+  int mv = 0;
+  if (!usb) {
+    for (int i = 0; i < 8; ++i)
+      mv += analogReadMilliVolts(PIN_BAT_ADC);
+  }
+  return firmware::hasPower(usb, mv / 4);
+#else
+  return true;
+#endif
+#endif
+}
 static void handleMessage(Link link) {
   auto d = incoming->as<JsonObjectConst>();
   if (link != USB && !acceptsControl() && d["cmd"] != "status")
     return;
-  if (d["cmd"] == "update") {
-    if (page == Home && !connected && !sleeping && !menuOpen && !waiting &&
-        !down && trustPage == Closed && ota::offer(d, link)) {
+  const bool automatic = d["cmd"] == "auto_update";
+  if (automatic || d["cmd"] == "update") {
+    const bool ready = automatic ? autoUpdateReady(link)
+                                 : page == Home && !connected && !sleeping &&
+                                       !menuOpen && !waiting && !down &&
+                                       trustPage == Closed;
+    if (ready && ota::offer(d, link, automatic)) {
       saver = false;
       lastInteraction = millis();
       trustSince = lastInteraction;
@@ -1642,7 +1710,7 @@ static void handleMessage(Link link) {
     return;
   }
   if (d["cmd"] == "status") {
-    StaticJsonDocument<1664> s;
+    StaticJsonDocument<1792> s;
     s["ack"] = "status";
     if (link == USB && d["probe"].is<uint32_t>())
       s["probe"] = d["probe"].as<uint32_t>();
@@ -1651,6 +1719,10 @@ static void handleMessage(Link link) {
     s["ota_size"] = ota::capacity();
     s["ota_prompt_ack"] = true;
     s["ota_approval_s"] = ota::approvalSeconds;
+    s["firmware_id"] = firmware::id;
+    s["auto_update"] = firmware::configured && link != USB &&
+                       trust::autoUpdates(inboundComputer());
+    s["ota_attempt"] = trust::attemptedRelease();
     char elfHash[65] = {};
     esp_ota_get_app_elf_sha256(elfHash, sizeof(elfHash));
     s["app_elf_sha256"] = elfHash;
@@ -1996,7 +2068,10 @@ template <typename Input> static bool receiveMessage(Input line, Link link) {
 #endif
   if (alert && !muted)
     sound::chime();
-  reply(link, "{\"ack\":\"snapshot\",\"ok\":true}");
+  if (autoUpdateReady(link))
+    reply(link, "{\"ack\":\"snapshot\",\"ok\":true,\"auto_update\":true}");
+  else
+    reply(link, "{\"ack\":\"snapshot\",\"ok\":true}");
   return true;
 }
 void receiveLine(const String &line, Link link) {
@@ -2093,7 +2168,8 @@ void loop() {
     trustScreen(Closed);
     message("Pairing ended");
   }
-  if ((trustPage == List || trustPage == Forget) && now - trustSince > 90000)
+  if ((trustPage == List || trustPage == Forget || trustPage == Manage) &&
+      now - trustSince > 90000)
     trustScreen(Closed);
   if (connected && now - received > 30000)
     clearFeed();

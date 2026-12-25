@@ -10,8 +10,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives import serialization
+from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -19,6 +19,7 @@ from background import record
 from radio import (
     Outbox,
     Pairing,
+    ReleaseMonitor,
     Session,
     controls,
     firmware_offer,
@@ -27,6 +28,196 @@ from radio import (
     maintain_link,
     relay,
 )
+from releases import describe, latest, signed_bytes, verify
+
+
+class ReleaseTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.status = {
+            "ack": "status",
+            "board": "fnk0104b",
+            "firmware_id": "ORC-BUDDY/fnk0104b/stable/1",
+            "app_slot": "app0",
+            "ota_size": 6553600,
+            "ota_attempt": 0,
+        }
+        data = bytearray(4224)
+        data[0] = 0xE9
+        data[23] = 1
+        data[32:36] = bytes.fromhex("3254cdab")
+        data[176:184] = bytes.fromhex("0123456789abcdef")
+        data.extend(b"ORC-BUDDY/fnk0104b/production-v1\0ORC-BUDDY/fnk0104b/stable/2\0")
+        self.image = bytes(data) + hashlib.sha256(data).digest()
+        self.manifest = describe(self.image, "fnk0104b", 6553600)
+        key = ec.generate_private_key(ec.SECP256R1())
+        signature = key.sign(signed_bytes(self.manifest), ec.ECDSA(hashes.SHA256()))
+        self.manifest["signature"] = base64.b64encode(signature).decode()
+        self.enterContext(patch("releases.public_key", return_value=key.public_key()))
+        self.release = {
+            "draft": False,
+            "prerelease": False,
+            "tag_name": "v1.1.0",
+            "assets": [{"name": "buddy-fnk0104b." + ext} for ext in ("json", "bin")],
+        }
+
+    def test_only_newer_signed_matching_production_image(self):
+        info = self.manifest
+        self.assertEqual(
+            signed_bytes(info),
+            f"ORC-BUDDY-OTA-V1\nfnk0104b\n2\n{len(self.image)}\n{info['sha256']}\n".encode(),
+        )
+        for change in (
+            {"board": "cyd"},
+            {"release": True},
+            {"release": 2**32},
+            {"size": 6553601},
+            {"sha256": "bad"},
+            {"extra": True},
+        ):
+            with self.assertRaises(ValueError):
+                verify(info | change, "fnk0104b", 6553600)
+        for change in ({"release": 3}, {"sha256": "0" * 64}, {"size": 512}):
+            with self.assertRaises(InvalidSignature):
+                verify(info | change, "fnk0104b", 6553600)
+        for change in (
+            {"draft": True},
+            {"prerelease": True},
+            {"tag_name": "../bad"},
+            {"assets": []},
+        ):
+            with patch(
+                "releases.download", return_value=json.dumps(self.release | change)
+            ) as fetch:
+                self.assertIsNone(latest(self.status))
+                fetch.assert_called_once()
+        for change in (
+            {"ota_attempt": 2},
+            {"ota_attempt": 3},
+            {"firmware_id": "ORC-BUDDY/fnk0104b/stable/2"},
+        ):
+            with patch(
+                "releases.download",
+                side_effect=[json.dumps(self.release), json.dumps(info)],
+            ):
+                self.assertIsNone(latest(self.status | change))
+        for bad in (self.image[:-1], self.image[:-32] + bytes(32)):
+            with (
+                patch(
+                    "releases.download",
+                    side_effect=[json.dumps(self.release), json.dumps(info), bad],
+                ),
+                self.assertRaises(ValueError),
+            ):
+                latest(self.status)
+
+    async def test_auto_offer_sends_no_bytes_on_denial(self):
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'{"ack":"update","ok":false}\n')
+        send = AsyncMock()
+        with self.assertRaises(RuntimeError), patch("builtins.print"):
+            await install_firmware(
+                self.image,
+                dict(self.manifest, cmd="auto_update"),
+                SimpleNamespace(pack=bytes, unpack=bytes),
+                reader,
+                send,
+            )
+        self.assertEqual(send.await_count, 1)
+
+    async def test_bridge_checks_only_on_authorized_idle_ack_then_verifies_boot(self):
+        reader = asyncio.StreamReader()
+        stdout = asyncio.StreamReader()
+        stdin = SimpleNamespace(
+            write=lambda _: None, drain=AsyncMock(), close=lambda: None
+        )
+        proc = SimpleNamespace(
+            stdout=stdout, stdin=stdin, wait=AsyncMock(), returncode=None
+        )
+        monitor = ReleaseMonitor()
+        args = SimpleNamespace(
+            wifi=None,
+            check=False,
+            project=None,
+            bridge=["fixture"],
+            release_monitor=monitor,
+            setup_wifi=False,
+        )
+        received = bytearray()
+        count = 0
+        offered = False
+
+        def reply(message):
+            reader.feed_data(json.dumps(message).encode() + b"\n")
+
+        async def send(data):
+            nonlocal count, offered
+            if data[0] == 4:
+                self.assertTrue(offered)
+                received.extend(data[1:])
+                if len(received) in (4096, len(self.image)):
+                    reply({"ack": "update", "ok": True, "offset": len(received)})
+                return
+            msg = json.loads(data)
+            if msg.get("cmd") == "status":
+                reply(self.status)
+            elif msg.get("cmd") == "auto_update":
+                self.assertGreaterEqual(count, 4)
+                self.assertEqual(msg, dict(self.manifest, cmd="auto_update"))
+                offered = True
+                reply({"ack": "update", "ok": True, "offset": 0})
+            else:
+                count += 1
+                if count <= 2:
+                    fetch.assert_not_called()
+                ack = {"ack": "snapshot", "ok": True}
+                if count >= 2:
+                    ack["auto_update"] = True
+                if count == 2:
+                    ack["standby"] = True
+                loop = asyncio.get_running_loop()
+                loop.call_later(0.002, reply, ack)
+                loop.call_later(0.012, stdout.feed_data, b'{"sessions":{}}\n')
+
+        stdout.feed_data(b'{"sessions":{}}\n')
+        with (
+            patch("radio.KEY"),
+            patch("radio.connect") as connect,
+            patch("radio.Session") as session,
+            patch("radio.asyncio.create_subprocess_exec", return_value=proc),
+            patch(
+                "releases.download",
+                side_effect=[
+                    json.dumps(self.release),
+                    json.dumps(self.manifest),
+                    self.image,
+                ],
+            ) as fetch,
+            patch("builtins.print"),
+        ):
+            connect.return_value.__aenter__.return_value = (b"", reader, send)
+            session.return_value.pack.side_effect = bytes
+            session.return_value.unpack.side_effect = bytes
+            self.assertTrue(await asyncio.wait_for(relay(args), 3))
+            self.assertEqual(received, self.image)
+            self.assertEqual(fetch.call_count, 3)
+            self.assertIsNone(monitor.poll(self.status, None))
+            after = self.status | {
+                "firmware_id": "ORC-BUDDY/fnk0104b/stable/2",
+                "app_slot": "app1",
+                "app_elf_sha256": "0123456789abcdef",
+                "touch": True,
+                "audio": True,
+                "updating": False,
+            }
+            self.assertTrue(monitor.connected(after))
+            for change in (
+                {"app_slot": "app0"},
+                {"updating": True},
+                {"app_elf_sha256": "bad"},
+                {"audio": False},
+            ):
+                monitor.begin(self.status, self.image, self.manifest)
+                self.assertFalse(monitor.connected(after | change))
 
 
 class UpdateTest(unittest.IsolatedAsyncioTestCase):
