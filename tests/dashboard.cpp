@@ -1,6 +1,7 @@
 #include "../src/appearance.h"
 #include "../src/idle.h"
 #include "../src/mic_wake.h"
+#include "../src/ota_timing.h"
 #include "../src/recent.h"
 #include "../src/settings.h"
 #include "../src/switch.h"
@@ -121,6 +122,13 @@ void checkAppearance() {
 }
 
 int main() {
+  for (uint32_t start : {0U, 5000U, UINT32_MAX - 100U}) {
+    assert(ota::secondsLeft(start, start) == 180);
+    assert(ota::secondsLeft(start + 60000, start) == 120);
+    assert(ota::secondsLeft(start + 179999, start) == 1);
+    assert(ota::secondsLeft(start + 180000, start) == 0);
+    assert(ota::secondsLeft(start + 180001, start) == 0);
+  }
   checkMicWake();
   checkSettings(false, false);
   checkSettings(true, false);

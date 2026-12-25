@@ -87,10 +87,14 @@ void promptDrawn() {
                       R"("})");
 }
 
+uint32_t approvalSecondsLeft(uint32_t now) {
+  return promptPending ? approvalSeconds : secondsLeft(now, since);
+}
+
 void decide(bool allow) {
   if (!active() || promptPending || inProgress || restarting)
     return;
-  if (!allow || millis() - since >= 60000) {
+  if (!allow || !approvalSecondsLeft(millis())) {
     stop(true);
     return;
   }
@@ -163,7 +167,7 @@ void disconnected(Link link) {
 void poll() {
   if (restarting && millis() - since >= 750)
     ESP.restart();
-  if (active() && millis() - since >= (inProgress ? 20000U : 60000U))
+  if (active() && millis() - since >= (inProgress ? 20000U : approvalMs))
     stop(true);
 }
 void confirmBoot(bool healthy) {

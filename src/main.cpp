@@ -1101,7 +1101,7 @@ void drawUpdate() {
     return;
   }
   const uint32_t elapsed = frameTime - trustSince;
-  const int left = elapsed < 60000 ? 60 - elapsed / 1000 : 0;
+  const auto left = ota::approvalSecondsLeft(frameTime);
   text("Match code  /  " + String(left) + "s", half, nav / 2 + 2, ui.dim);
   text(ota::fingerprint(), half, nav / 2 + 36, ui.foreground, 4);
   button("Cancel", 10, nav, half - 13);
@@ -1650,6 +1650,7 @@ static void handleMessage(Link link) {
     s["board"] = board::name;
     s["ota_size"] = ota::capacity();
     s["ota_prompt_ack"] = true;
+    s["ota_approval_s"] = ota::approvalSeconds;
     char elfHash[65] = {};
     esp_ota_get_app_elf_sha256(elfHash, sizeof(elfHash));
     s["app_elf_sha256"] = elfHash;

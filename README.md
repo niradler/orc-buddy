@@ -149,7 +149,9 @@ Use OTA when there is no USB data cable. Keep Buddy powered and stop any running
 | Wi-Fi | `python radio.py --wifi 192.0.2.10 --check` | `python radio.py --wifi 192.0.2.10 --update .pio/build/cyd-st7789/firmware.bin` |
 | Bluetooth | `python radio.py --ble --check` | `python radio.py --ble --update .pio/build/cyd-st7789/firmware.bin` |
 
-Home stays visible during connection checks. Current firmware tells the terminal when it has drawn the approval screen. Older versions can only report that the offer was sent. Match the board name and all 12 hash characters on the display and in the terminal. If they match, hold **Install** for one second and release within a minute. Otherwise tap **Cancel**. If Home stays visible, check the connection and running version before trying again. BLE can take several minutes. Keep power connected through the restart.
+Home stays visible while the computer finds and authenticates Buddy. Use the current Wi-Fi address when available to avoid Bluetooth discovery. Wait for the terminal to confirm that Buddy drew the prompt. Older versions may only report that the offer was sent.
+
+Match the board name and all 12 hash characters on the display and in the terminal. If they match, hold **Install** for one second and release. Otherwise tap **Cancel**. With current firmware and `radio.py`, you have **three minutes** from the first complete prompt frame. The firmware already running on Buddy controls this countdown, so an upgrade from a one-minute version still gives you one minute. Older updaters can disconnect early. If Home stays visible, check the connection and running version before trying again. BLE can take several minutes. Keep power connected through the restart.
 
 Run the same check again, using the new IP if it changed. Confirm the same board, the other app slot and `updating: false` before restarting the bridge. An interrupted write leaves the original slot selected. If the final acknowledgement is lost, check which slot booted before doing anything else. Use [USB recovery](docs/firmware.md#build-and-flash-from-source) if neither paired connection works.
 

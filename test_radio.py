@@ -96,6 +96,37 @@ class UpdateTest(unittest.IsolatedAsyncioTestCase):
             await install_firmware(self.image, offer, channel, replies, send)
         self.assertEqual(send.await_count, 6)
 
+    async def test_approval_window_only_extends_the_physical_hold_deadline(self):
+        offer = firmware_offer(self.image, dict(self.status, ota_prompt_ack=True))
+        channel = SimpleNamespace(pack=bytes, unpack=bytes)
+        for seconds in (60, 180):
+            reader = asyncio.StreamReader()
+            for ack in (
+                {"ack": "update_prompt", "hash": offer["sha256"][:12]},
+                {"ack": "update", "ok": True, "offset": 0},
+                {"ack": "update", "ok": True, "offset": 4096},
+                {"ack": "update", "ok": True, "offset": len(self.image)},
+            ):
+                reader.feed_data(json.dumps(ack).encode() + b"\n")
+            reader.feed_eof()
+            with (
+                patch("builtins.print"),
+                patch("radio.asyncio.wait_for", wraps=asyncio.wait_for) as wait,
+            ):
+                await install_firmware(
+                    self.image, offer, channel, reader, AsyncMock(), seconds
+                )
+            timeouts = [call.args[1] for call in wait.await_args_list]
+            self.assertEqual(timeouts, [10, seconds + 5, 18, 18, 18, 18, 25, 18, 25])
+
+        for invalid in (None, "180", True, -1, 181, 180.0):
+            send = AsyncMock()
+            with self.assertRaises(ValueError):
+                await install_firmware(
+                    self.image, offer, channel, reader, send, invalid
+                )
+            send.assert_not_awaited()
+
     async def test_waits_for_confirmation_and_checks_each_offset(self):
         offer = firmware_offer(self.image, self.status)
         self.assertEqual(offer["sha256"], hashlib.sha256(self.image).hexdigest())

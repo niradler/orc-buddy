@@ -361,7 +361,10 @@ def firmware_offer(image, status):
     return offer
 
 
-async def install_firmware(image, offer, session, reader, send):
+async def install_firmware(image, offer, session, reader, send, approval_seconds=60):
+    if type(approval_seconds) is not int or approval_seconds not in (60, 180):
+        raise ValueError("Unsupported OTA approval window")
+
     async def receive(timeout):
         line = await asyncio.wait_for(reader.readline(), timeout)
         if not line:
@@ -391,10 +394,10 @@ async def install_firmware(image, offer, session, reader, send):
         print("Offer sent. This firmware cannot confirm the display.", flush=True)
     print(
         f"Match {offer['sha256'][:12]} on {offer['board']}, "
-        "then hold Install for one second and release.",
+        f"then hold Install for one second and release within {approval_seconds}s.",
         flush=True,
     )
-    await expect(0, 65)
+    await expect(0, approval_seconds + 5)
     for start in range(0, len(image), 1024):
         chunk = image[start : start + 1024]
         await asyncio.wait_for(send(session.pack(b"\x04" + chunk)), 18)
@@ -425,7 +428,9 @@ async def relay(args):
             with args.update.open("rb") as file:
                 image = file.read(16 * 1024 * 1024 + 1)
             offer = firmware_offer(image, status)
-            await install_firmware(image, offer, session, reader, send)
+            await install_firmware(
+                image, offer, session, reader, send, status.get("ota_approval_s", 60)
+            )
             return
         commands = controls(args)
         if getattr(args, "setup_wifi", False):
