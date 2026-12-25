@@ -1016,7 +1016,7 @@ void drawSettings() {
          MR_DATUM);
   };
   action(m.back, "Back");
-  action(m.appearance, "Appearance  >");
+  action(m.appearance, "Appearance");
   setting(m.rotate, "Rotate", layout.wide ? "Landscape" : "Portrait");
   setting(m.invert, "Invert colors", inverted ? "On" : "Off");
   action(m.dimmer, "-");

@@ -61,9 +61,9 @@ Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. 
 
 ## Device settings
 
-Tap **ORC ☰** in the top left to open **Settings**, even when offline. Tap **Back** to close it. Opening Settings cancels an unfinished confirmation and restarts the request review. If a response is being sent, wait for its result first.
+Tap the **ORC** diamond button in the top left to open **Settings**, even when offline. Tap **Back** to close it. Opening Settings cancels an unfinished confirmation and restarts the request review. If a response is being sent, wait for its result first.
 
-- **Appearance** opens the theme picker. **Follow ORC** (the default) follows the active bridge's workspace setting. Dark maps to **Charcoal** and Light maps to **Light**. Choose **Black** for ORC's black background, which the web app stores only in the browser. Selecting **Charcoal**, **Black** or **Light** overrides the bridge until you select **Follow ORC** again. The choice is saved on the board.
+- Tap **Appearance** at the top right of Settings to open the theme picker. **Follow ORC** (the default) follows the active bridge's workspace setting. Dark maps to **Charcoal** and Light maps to **Light**. Choose **Black** for ORC's black background, which the web app stores only in the browser. Selecting **Charcoal**, **Black** or **Light** overrides the bridge until you select **Follow ORC** again. The choice is saved on the board.
 - **Rotate** switches between portrait and landscape. **Invert colors** toggles the panel colors. Buddy remembers both settings after a restart.
 - Use **−** and **+** to adjust **Brightness**. Buddy starts at 50% and remembers your last setting after a restart. **Sleep** turns the screen off. Tap the screen to wake it.
 - **Pairing** opens the trusted computer list. Tap **Add PC** to pair over Bluetooth on any supported board.
@@ -102,14 +102,14 @@ Stop any running bridge first. Keep only the target Buddy powered during Bluetoo
 
 ### Trust a computer over Bluetooth
 
-1. Tap **ORC ☰** → **Pairing** → **Add PC**. You have 90 seconds to start pairing.
+1. Tap **ORC** → **Pairing** → **Add PC**. You have 90 seconds to start pairing.
 2. On the new computer, run `python radio.py --pair-ble --name "Studio laptop"`. Give each computer a distinct name.
 3. Check that the name and all six digits match on both screens. If anything differs or you didn't start pairing, tap **Deny**. If they match, hold **Allow** for one second and release within a minute.
 4. Wait for **Trusted** in the terminal. Run `python radio.py --ble --check` to check the connection, then `python radio.py --ble` to keep the feed live.
 
 Buddy remembers up to four computers. Reconnecting uses the same entry. A legacy **USB computer** entry learns the computer name on its next authenticated wireless feed when the name is unique. Plugging a cable in does not pair a computer.
 
-On Freenove, open **ORC ☰** → **Pairing** to see names and connection status. The active computer is highlighted. Tap a name to switch when its next valid snapshot arrives. Keep using the current feed while the other computer is offline. Tap **Cancel** on the waiting row to stay on the current computer. Tap **…** and hold **Forget** to revoke access. On CYD, stop the previous bridge before switching and tap the name to open **Forget**.
+On Freenove, open **ORC** → **Pairing** to see names and connection status. The active computer is highlighted. Tap a name to switch when its next valid snapshot arrives. Keep using the current feed while the other computer is offline. Tap **Cancel** on the waiting row to stay on the current computer. Tap **…** and hold **Forget** to revoke access. On CYD, stop the previous bridge before switching and tap the name to open **Forget**.
 
 If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
 
