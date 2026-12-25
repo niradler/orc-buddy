@@ -20,7 +20,7 @@ size_t expected, offset, matched;
 uint32_t since;
 String digest;
 mbedtls_sha256_context sha;
-bool inProgress, restarting;
+bool inProgress, restarting, promptPending, notifyPrompt;
 
 void respond(bool ok) {
   reply(source, String("{\"ack\":\"update\",\"ok\":") +
@@ -51,7 +51,10 @@ uint32_t capacity() {
 }
 
 bool offer(JsonObjectConst request, Link link) {
-  if (active() || link == USB || request.size() != 4 ||
+  const bool notify = request.containsKey("prompt_ack");
+  if (active() || link == USB || request.size() != (notify ? 5 : 4) ||
+      (notify && (!request["prompt_ack"].is<bool>() ||
+                  !request["prompt_ack"].as<bool>())) ||
       request["board"] != board::name || !request["size"].is<uint32_t>() ||
       !request["sha256"].is<const char *>())
     return false;
@@ -67,12 +70,25 @@ bool offer(JsonObjectConst request, Link link) {
   expected = size;
   matched = offset = 0;
   since = millis();
+  promptPending = true;
+  notifyPrompt = notify;
   target = esp_ota_get_next_update_partition(nullptr);
   return active();
 }
 
+void promptDrawn() {
+  if (!active() || !promptPending)
+    return;
+  promptPending = false;
+  since = millis();
+  // Distinct from the offset-zero approval. Older clients expect only that.
+  if (notifyPrompt)
+    reply(source, String(R"({"ack":"update_prompt","hash":")") + fingerprint() +
+                      R"("})");
+}
+
 void decide(bool allow) {
-  if (!active() || inProgress || restarting)
+  if (!active() || promptPending || inProgress || restarting)
     return;
   if (!allow || millis() - since >= 60000) {
     stop(true);

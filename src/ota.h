@@ -9,6 +9,7 @@ uint32_t capacity();
 String fingerprint();
 unsigned percent();
 bool offer(JsonObjectConst request, Link link);
+void promptDrawn();
 void decide(bool allow);
 void receive(Link link, const uint8_t *data, size_t size);
 void disconnected(Link link);

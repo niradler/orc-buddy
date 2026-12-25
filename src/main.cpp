@@ -1100,10 +1100,23 @@ void drawUpdate() {
     text("Keep power connected", half, nav, ui.foreground);
     return;
   }
-  text("Match on computer", half, nav / 2 + 2, ui.dim);
+  const uint32_t elapsed = frameTime - trustSince;
+  const int left = elapsed < 60000 ? 60 - elapsed / 1000 : 0;
+  text("Match code  /  " + String(left) + "s", half, nav / 2 + 2, ui.dim);
   text(ota::fingerprint(), half, nav / 2 + 36, ui.foreground, 4);
   button("Cancel", 10, nav, half - 13);
-  button("Hold: install", half + 3, nav, half - 13, ui.progress);
+  const bool held = down && startX >= half + 3 &&
+                    startX < layout.width() - 10 && startY >= nav &&
+                    startY < nav + 41;
+  const bool ready = held && frameTime - pressed >= 1000 && elapsed >= 1200;
+  button(ready ? "Release" : "Install 1s", half + 3, nav, half - 13,
+         ui.progress);
+  if (held) {
+    const uint32_t duration = frameTime - pressed;
+    canvas.fillRect(half + 9, nav + 36,
+                    (half - 25) * std::min<uint32_t>(1000, duration) / 1000, 3,
+                    ui.onAccent);
+  }
 }
 
 void draw() {
@@ -1138,6 +1151,8 @@ void draw() {
   }
   drawn = millis();
   dirty = false;
+  if (ota::active())
+    ota::promptDrawn();
 }
 void sendCommand(String cmd, String id) {
   StaticJsonDocument<1024> doc;
@@ -1185,7 +1200,10 @@ bool setInverted(bool value) {
   lcd.invertDisplay(value);
   return true;
 }
-void backlight() { ledcWrite(0, sleeping ? 0 : (brightness * 255 + 50) / 100); }
+void backlight() {
+  const int level = ota::active() ? std::max(40, brightness) : brightness;
+  ledcWrite(0, sleeping ? 0 : (level * 255 + 50) / 100);
+}
 bool setBrightness(int value) {
   if (value < 1 || value > 100)
     return false;
@@ -1368,6 +1386,8 @@ void tap(int x, int y, uint32_t duration) {
       else if (x >= half + 3 && duration >= 1000 &&
                millis() - trustSince >= 1200)
         ota::decide(true);
+      if (!ota::active())
+        backlight();
     }
     return;
   }
@@ -1572,7 +1592,9 @@ static void handleMessage(Link link) {
   if (d["cmd"] == "update") {
     if (page == Home && !connected && !sleeping && !menuOpen && !waiting &&
         !down && trustPage == Closed && ota::offer(d, link)) {
-      trustSince = millis();
+      saver = false;
+      lastInteraction = millis();
+      trustSince = lastInteraction;
       dirty = true;
     } else {
       reply(link, R"({"ack":"update","ok":false})");
@@ -1627,6 +1649,10 @@ static void handleMessage(Link link) {
     s["ok"] = true;
     s["board"] = board::name;
     s["ota_size"] = ota::capacity();
+    s["ota_prompt_ack"] = true;
+    char elfHash[65] = {};
+    esp_ota_get_app_elf_sha256(elfHash, sizeof(elfHash));
+    s["app_elf_sha256"] = elfHash;
     s["app_slot"] = esp_ota_get_running_partition()->label;
     s["updating"] = ota::active();
     s["inverted"] = inverted;
@@ -2055,6 +2081,7 @@ void loop() {
   pollLinks();
   ota::poll();
   if (updating != ota::active()) {
+    backlight();
     down = false;
     dirty = true;
   }

@@ -59,6 +59,43 @@ class UpdateTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 firmware_offer(image, self.status)
 
+    async def test_prompt_receipt_never_substitutes_for_physical_approval(self):
+        offer = firmware_offer(self.image, dict(self.status, ota_prompt_ack=True))
+        self.assertTrue(offer["prompt_ack"])
+        self.assertNotIn("prompt_ack", firmware_offer(self.image, self.status))
+        prompt = {"ack": "update_prompt", "hash": offer["sha256"][:12]}
+        approved = {"ack": "update", "ok": True, "offset": 0}
+        channel = SimpleNamespace(pack=bytes, unpack=bytes)
+        for receipt in (None, approved, dict(prompt, hash="wrong"), prompt):
+            send = AsyncMock()
+            replies = asyncio.StreamReader()
+            if receipt:
+                replies.feed_data(json.dumps(receipt).encode() + b"\n")
+            replies.feed_eof()
+            with (
+                patch("builtins.print") as log,
+                self.assertRaises((RuntimeError, ConnectionError)),
+            ):
+                await install_firmware(self.image, offer, channel, replies, send)
+            self.assertEqual(send.await_count, 1)
+            self.assertEqual(json.loads(send.await_args.args[0]), offer)
+            instructions = any("hold Install" in c.args[0] for c in log.call_args_list)
+            self.assertEqual(instructions, receipt == prompt)
+
+        send = AsyncMock()
+        replies = asyncio.StreamReader()
+        for ack in (
+            prompt,
+            approved,
+            dict(approved, offset=4096),
+            dict(approved, offset=len(self.image)),
+        ):
+            replies.feed_data(json.dumps(ack).encode() + b"\n")
+        replies.feed_eof()
+        with patch("builtins.print"):
+            await install_firmware(self.image, offer, channel, replies, send)
+        self.assertEqual(send.await_count, 6)
+
     async def test_waits_for_confirmation_and_checks_each_offset(self):
         offer = firmware_offer(self.image, self.status)
         self.assertEqual(offer["sha256"], hashlib.sha256(self.image).hexdigest())

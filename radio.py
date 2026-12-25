@@ -350,22 +350,28 @@ def firmware_offer(image, status):
         )
     ):
         raise ValueError("Stop the bridge and wait for offline Home before updating")
-    return {
+    offer = {
         "cmd": "update",
         "board": board,
         "size": len(image),
         "sha256": hashlib.sha256(image).hexdigest(),
     }
+    if status.get("ota_prompt_ack") is True:
+        offer["prompt_ack"] = True
+    return offer
 
 
 async def install_firmware(image, offer, session, reader, send):
-    async def expect(offset, timeout):
+    async def receive(timeout):
         line = await asyncio.wait_for(reader.readline(), timeout)
         if not line:
             raise ConnectionError(
                 "Disconnected during update. Check Buddy before retrying."
             )
-        ack = json.loads(session.unpack(line))
+        return json.loads(session.unpack(line))
+
+    async def expect(offset, timeout):
+        ack = await receive(timeout)
         if (
             ack.get("ack") != "update"
             or ack.get("ok") is not True
@@ -375,8 +381,17 @@ async def install_firmware(image, offer, session, reader, send):
             raise RuntimeError("Update declined or failed. Check the board and file.")
 
     await send(session.pack(json.dumps(offer).encode()))
+    if offer.get("prompt_ack"):
+        print("Waiting for Buddy to draw the Install prompt...", flush=True)
+        prompt = await receive(10)
+        if prompt != {"ack": "update_prompt", "hash": offer["sha256"][:12]}:
+            raise RuntimeError("Buddy did not confirm the expected Install prompt.")
+        print("Buddy drew the Install prompt.", flush=True)
+    else:
+        print("Offer sent. This firmware cannot confirm the display.", flush=True)
     print(
-        f"Match {offer['sha256'][:12]} on {offer['board']}, then hold Install on Buddy.",
+        f"Match {offer['sha256'][:12]} on {offer['board']}, "
+        "then hold Install for one second and release.",
         flush=True,
     )
     await expect(0, 65)
