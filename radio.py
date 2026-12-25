@@ -16,14 +16,18 @@ import sys
 import tempfile
 import time
 from collections import deque
+from http.client import HTTPException
 from pathlib import Path
 
 import serial
 from bleak import BleakClient, BleakScanner
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from releases import latest, release_number, validate_image
 
 SERVICE = "7857e861-08df-4c18-a9c6-77db6b951501"
 CHANNEL = "7857e861-08df-4c18-a9c6-77db6b951502"
@@ -306,7 +310,15 @@ class Outbox:
 
 def controls(args):
     settings = []
-    for field in ("volume", "brightness", "theme", "orientation", "mute", "sleep", "chime"):
+    for field in (
+        "volume",
+        "brightness",
+        "theme",
+        "orientation",
+        "mute",
+        "chime",
+        "sleep",
+    ):
         value = getattr(args, field, None)
         if value is not None:
             settings.append({"cmd": "control", "field": field, "value": value})
@@ -315,20 +327,7 @@ def controls(args):
 
 def firmware_offer(image, status):
     board = status.get("board")
-    limit = status.get("ota_size")
-    if not isinstance(board, str) or type(limit) is not int or limit <= 0:
-        raise ValueError("Install OTA-capable Buddy firmware over USB first")
-    if not 256 <= len(image) <= limit:
-        raise ValueError("Image does not fit the inactive app slot")
-    if (
-        image[0] != 0xE9
-        or image[32:36] != bytes.fromhex("3254cdab")
-        or f"ORC-BUDDY/{board}/production-v1".encode() + b"\x00" not in image
-        or b"compare_code" in image
-    ):
-        raise ValueError(f"Expected a production firmware.bin for {board}")
-    if image[23] != 1 or hashlib.sha256(image[:-32]).digest() != image[-32:]:
-        raise ValueError("Invalid ESP image checksum")
+    validate_image(image, board, status.get("ota_size"))
     if any(
         status.get(k)
         for k in (
@@ -342,22 +341,31 @@ def firmware_offer(image, status):
         )
     ):
         raise ValueError("Stop the bridge and wait for offline Home before updating")
-    return {
+    offer = {
         "cmd": "update",
         "board": board,
         "size": len(image),
         "sha256": hashlib.sha256(image).hexdigest(),
     }
+    if status.get("ota_prompt_ack") is True:
+        offer["prompt_ack"] = True
+    return offer
 
 
-async def install_firmware(image, offer, session, reader, send):
-    async def expect(offset, timeout):
+async def install_firmware(image, offer, session, reader, send, approval_seconds=60):
+    if type(approval_seconds) is not int or approval_seconds not in (60, 180):
+        raise ValueError("Unsupported OTA approval window")
+
+    async def receive(timeout):
         line = await asyncio.wait_for(reader.readline(), timeout)
         if not line:
             raise ConnectionError(
                 "Disconnected during update. Check Buddy before retrying."
             )
-        ack = json.loads(session.unpack(line))
+        return json.loads(session.unpack(line))
+
+    async def expect(offset, timeout):
+        ack = await receive(timeout)
         if (
             ack.get("ack") != "update"
             or ack.get("ok") is not True
@@ -367,11 +375,24 @@ async def install_firmware(image, offer, session, reader, send):
             raise RuntimeError("Update declined or failed. Check the board and file.")
 
     await send(session.pack(json.dumps(offer).encode()))
-    print(
-        f"Match {offer['sha256'][:12]} on {offer['board']}, then hold Install on Buddy.",
-        flush=True,
-    )
-    await expect(0, 65)
+    automatic = offer["cmd"] == "auto_update"
+    if automatic:
+        print("Waiting for Buddy to verify the signed release.", flush=True)
+    elif offer.get("prompt_ack"):
+        print("Waiting for Buddy to draw the Install prompt...", flush=True)
+        prompt = await receive(10)
+        if prompt != {"ack": "update_prompt", "hash": offer["sha256"][:12]}:
+            raise RuntimeError("Buddy did not confirm the expected Install prompt.")
+        print("Buddy drew the Install prompt.", flush=True)
+    else:
+        print("Offer sent. This firmware cannot confirm the display.", flush=True)
+    if not automatic:
+        print(
+            f"Match {offer['sha256'][:12]} on {offer['board']}, "
+            f"then hold Install for one second and release within {approval_seconds}s.",
+            flush=True,
+        )
+    await expect(0, 20 if automatic else approval_seconds + 5)
     for start in range(0, len(image), 1024):
         chunk = image[start : start + 1024]
         await asyncio.wait_for(send(session.pack(b"\x04" + chunk)), 18)
@@ -385,6 +406,67 @@ async def install_firmware(image, offer, session, reader, send):
     )
 
 
+class UpdateReady(Exception):
+    """Yield the authenticated stream after the final snapshot acknowledgment."""
+
+
+class ReleaseMonitor:
+    def __init__(self):
+        self.next_check = 0
+        self.pending = None
+
+    def connected(self, status):
+        if self.pending is None:
+            return
+        board, number, slot, elf = self.pending
+        self.pending = None
+        if (
+            status.get("board") == board
+            and status.get("app_slot") == slot
+            and status.get("firmware_id") == f"ORC-BUDDY/{board}/stable/{number}"
+            and status.get("app_elf_sha256", "").lower() == elf
+            and status.get("updating") is False
+            and status.get("touch")
+            and status.get("audio")
+        ):
+            print(f"Verified Buddy release {number} on {slot}", file=sys.stderr)
+            return True
+        print("Buddy update could not be verified. Check the board.", file=sys.stderr)
+        return False
+
+    async def check(self, status):
+        try:
+            return await asyncio.to_thread(latest, status)
+        except (
+            OSError,
+            HTTPException,
+            InvalidSignature,
+            UnsupportedAlgorithm,
+            ValueError,
+            TypeError,
+            KeyError,
+            RecursionError,
+        ) as exc:
+            print(f"Buddy release check failed ({type(exc).__name__})", file=sys.stderr)
+            return None
+
+    def poll(self, status, task):
+        if task is not None or time.monotonic() < self.next_check:
+            return task
+        self.next_check = time.monotonic() + 6 * 3600
+        return asyncio.create_task(self.check(status))
+
+    def begin(self, status, image, offer):
+        board = status["board"]
+        number = offer["release"]
+        if number <= max(
+            release_number(board, status["firmware_id"]), status["ota_attempt"]
+        ):
+            raise ValueError("Stale Buddy update")
+        slot = {"app0": "app1", "app1": "app0"}[status["app_slot"]]
+        self.pending = (board, number, slot, image[176:184].hex())
+
+
 async def relay(args):
     key = KEY.read_bytes()
     async with connect(args) as (challenge, reader, send):
@@ -395,6 +477,9 @@ async def relay(args):
         )
         if status.get("ack") != "status":
             raise ConnectionError("Unexpected handshake")
+        monitor = getattr(args, "release_monitor", None)
+        if monitor:
+            monitor.connected(status)
         print(
             "Buddy authenticated via", "Wi-Fi" if args.wifi else "BLE", file=sys.stderr
         )
@@ -402,7 +487,9 @@ async def relay(args):
             with args.update.open("rb") as file:
                 image = file.read(16 * 1024 * 1024 + 1)
             offer = firmware_offer(image, status)
-            await install_firmware(image, offer, session, reader, send)
+            await install_firmware(
+                image, offer, session, reader, send, status.get("ota_approval_s", 60)
+            )
             return
         commands = controls(args)
         if getattr(args, "setup_wifi", False):
@@ -424,6 +511,14 @@ async def relay(args):
             )
             if response.get("ack") != command["cmd"] or response.get("ok") is not True:
                 raise RuntimeError("Buddy rejected " + command.get("field", "network"))
+            if (
+                command.get("field") == "sleep"
+                and command.get("value") is True
+                and response.get("deep_sleep") is True
+            ):
+                # The radio goes offline before a follow-up status can arrive.
+                print(json.dumps(response))
+                return
             if command["cmd"] == "network":
                 if status.get("concurrent_radios") is False:
                     print(
@@ -459,7 +554,10 @@ async def relay(args):
             creationflags=0x08000000 if os.name == "nt" else 0,
         )
 
+        check = None
+
         async def upstream():
+            nonlocal check
             while line := await asyncio.wait_for(reader.readline(), 35):
                 data = session.unpack(line)
                 message = json.loads(data)
@@ -467,6 +565,21 @@ async def relay(args):
                     outbox.progress(message.get("bytes"))
                     continue
                 if message.get("ack") == "snapshot":
+                    if (
+                        monitor
+                        and message.get("auto_update") is True
+                        and message.get("ok") is True
+                        and not message.get("standby")
+                        and outbox.sent_at is not None
+                        and not outbox.replies
+                        and not sending.locked()
+                    ):
+                        check = monitor.poll(status, check)
+                        if check is not None and check.done():
+                            candidate = check.result()
+                            check = None
+                            if candidate:
+                                raise UpdateReady(*candidate)
                     if getattr(args, "observe", None) and outbox.sent_at is not None:
                         args.observe(
                             "ack",
@@ -480,13 +593,15 @@ async def relay(args):
             raise ConnectionError("Device disconnected")
 
         outbox = Outbox()
+        sending = asyncio.Lock()
 
         async def writer():
             while True:
                 # Allocate the authenticated sequence number only after scheduling.
                 line = await outbox.get()
-                for part in frame_parts(line, status.get("ble_chunk")):
-                    await asyncio.wait_for(send(session.pack(part)), 18)
+                async with sending:
+                    for part in frame_parts(line, status.get("ble_chunk")):
+                        await asyncio.wait_for(send(session.pack(part)), 18)
 
         async def downstream():
             while line := await proc.stdout.readline():
@@ -497,7 +612,12 @@ async def relay(args):
         tasks = [asyncio.create_task(f()) for f in (upstream, downstream, writer)]
         try:
             await asyncio.gather(*tasks)
+        except UpdateReady as ready:
+            image, offer = ready.args
         finally:
+            if check is not None:
+                check.cancel()
+                await asyncio.gather(check, return_exceptions=True)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -508,6 +628,9 @@ async def relay(args):
                 except TimeoutError:
                     proc.terminate()
                     await proc.wait()
+        monitor.begin(status, image, offer)
+        await install_firmware(image, offer, session, reader, send)
+        return True
 
 
 async def main():
@@ -611,11 +734,15 @@ async def main():
 
 
 async def maintain_link(args):
+    if not args.check:
+        args.release_monitor = ReleaseMonitor()
     while True:
         try:
             if getattr(args, "observe", None):
                 args.observe("connecting", args.wifi)
-            await relay(args)
+            if await relay(args):
+                await asyncio.sleep(5)
+                continue
             return
         except Exception as error:
             if getattr(args, "observe", None):

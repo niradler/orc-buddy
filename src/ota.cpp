@@ -1,6 +1,10 @@
 #include "ota.h"
 #include "board.h"
+#include "release.h"
+#include "trust.h"
 #include <esp_ota_ops.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/pk.h>
 #include <mbedtls/sha256.h>
 
 // Override Arduino's early validation until the display, input and links boot.
@@ -20,7 +24,46 @@ size_t expected, offset, matched;
 uint32_t since;
 String digest;
 mbedtls_sha256_context sha;
-bool inProgress, restarting;
+bool inProgress, restarting, promptPending, notifyPrompt;
+
+bool signedRelease(JsonObjectConst request) {
+#ifdef BUDDY_BENCH
+  return false;
+#else
+  if (!request["release"].is<uint32_t>() ||
+      !firmware::newer(request["release"], trust::attemptedRelease()) ||
+      !request["signature"].is<const char *>())
+    return false;
+  if (!firmware::configured)
+    return false;
+  JsonString signature = request["signature"];
+  uint8_t der[96], sig[72], sum[32];
+  size_t derLength, sigLength;
+  if (signature.size() > 96 || signature.size() != strlen(signature.c_str()) ||
+      mbedtls_base64_decode(der, sizeof(der), &derLength,
+                            (const uint8_t *)firmware::publicKey,
+                            sizeof(firmware::publicKey) - 1) ||
+      mbedtls_base64_decode(sig, sizeof(sig), &sigLength,
+                            (const uint8_t *)signature.c_str(),
+                            signature.size()))
+    return false;
+  char message[160];
+  int n = snprintf(
+      message, sizeof(message), "ORC-BUDDY-OTA-V1\n%s\n%u\n%u\n%s\n",
+      board::name, request["release"].as<unsigned>(),
+      request["size"].as<unsigned>(), request["sha256"].as<const char *>());
+  if (n <= 0 || size_t(n) >= sizeof(message) ||
+      mbedtls_sha256_ret((const uint8_t *)message, n, sum, 0))
+    return false;
+  mbedtls_pk_context key;
+  mbedtls_pk_init(&key);
+  bool valid = !mbedtls_pk_parse_public_key(&key, der, derLength) &&
+               !mbedtls_pk_verify(&key, MBEDTLS_MD_SHA256, sum, sizeof(sum),
+                                  sig, sigLength);
+  mbedtls_pk_free(&key);
+  return valid;
+#endif
+}
 
 void respond(bool ok) {
   reply(source, String("{\"ack\":\"update\",\"ok\":") +
@@ -50,8 +93,14 @@ uint32_t capacity() {
   return next ? next->size : 0;
 }
 
-bool offer(JsonObjectConst request, Link link) {
-  if (active() || link == USB || request.size() != 4 ||
+static void startWrite();
+bool offer(JsonObjectConst request, Link link, bool automatic) {
+  const bool notify = request.containsKey("prompt_ack");
+  const size_t fields = automatic ? 6 : (notify ? 5 : 4);
+  if (active() || link == USB || request.size() != fields ||
+      (automatic && (notify || !trust::autoUpdates(inboundComputer()))) ||
+      (notify && (!request["prompt_ack"].is<bool>() ||
+                  !request["prompt_ack"].as<bool>())) ||
       request["board"] != board::name || !request["size"].is<uint32_t>() ||
       !request["sha256"].is<const char *>())
     return false;
@@ -60,6 +109,8 @@ bool offer(JsonObjectConst request, Link link) {
   if (size < 256 || size > capacity() || hash.size() != 64 ||
       strspn(hash.c_str(), "0123456789abcdef") != 64)
     return false;
+  if (automatic && !signedRelease(request))
+    return false;
   digest = hash.c_str();
   if (digest.length() != 64)
     return false;
@@ -67,17 +118,47 @@ bool offer(JsonObjectConst request, Link link) {
   expected = size;
   matched = offset = 0;
   since = millis();
+  promptPending = !automatic;
+  notifyPrompt = notify;
   target = esp_ota_get_next_update_partition(nullptr);
-  return active();
+  if (!active())
+    return false;
+  if (automatic) {
+    if (!trust::recordAttempt(request["release"].as<uint32_t>())) {
+      target = nullptr;
+      return false;
+    }
+    startWrite();
+  }
+  return true;
+}
+
+void promptDrawn() {
+  if (!active() || !promptPending)
+    return;
+  promptPending = false;
+  since = millis();
+  // Distinct from the offset-zero approval. Older clients expect only that.
+  if (notifyPrompt)
+    reply(source, String(R"({"ack":"update_prompt","hash":")") + fingerprint() +
+                      R"("})");
+}
+
+uint32_t approvalSecondsLeft(uint32_t now) {
+  return promptPending ? approvalSeconds : secondsLeft(now, since);
 }
 
 void decide(bool allow) {
-  if (!active() || inProgress || restarting)
+  if (!active() || promptPending || inProgress || restarting)
     return;
-  if (!allow || millis() - since >= 60000) {
+  if (!allow || !approvalSecondsLeft(millis())) {
     stop(true);
     return;
   }
+  startWrite();
+}
+
+static void startWrite() {
   if (esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK) {
     stop(true);
     return;
@@ -147,7 +228,7 @@ void disconnected(Link link) {
 void poll() {
   if (restarting && millis() - since >= 750)
     ESP.restart();
-  if (active() && millis() - since >= (inProgress ? 20000U : 60000U))
+  if (active() && millis() - since >= (inProgress ? 20000U : approvalMs))
     stop(true);
 }
 void confirmBoot(bool healthy) {

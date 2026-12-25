@@ -7,5 +7,8 @@ namespace touch {
 
 bool begin();
 bool read(int16_t &x, int16_t &y);
+#ifdef BUDDY_FNK0104B
+bool armWake();
+#endif
 
 } // namespace touch

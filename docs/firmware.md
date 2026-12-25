@@ -18,8 +18,10 @@ Both CYDs start with Bluetooth and switch to Wi-Fi after [network setup](../READ
 
 1. Check the upload hashes. With the bridge stopped and Home idle, run the `--both` check below. It restores the original orientation. On a CYD, check colors and touch on the panel as well. USB status can confirm driver initialization only.
 2. Start the [USB bridge](../README.md#connect-to-orc). Open **Plans**, select a window, then open **Sessions**. With 15 recent sessions and no extra pinned work, expect three pages of five. A session can show totals before its cache reading arrives.
-3. Open **ORC → Appearance** and select **Light**, **Black** and **Charcoal**. Check text, provider icons and status colors in both orientations. Select **Follow ORC** to return to the workspace theme. A disconnected board shows a stationary ORC diamond. After 20 quiet minutes on connected Home, the diamond rotates until a tap or new work.
+3. Open **ORC → Appearance** and select **Light**, **Black** and **Charcoal**. Check text, provider icons and status colors in both orientations. Select **Follow ORC** to return to the workspace theme. On CYD, check the diamond rotates after 20 quiet minutes on connected Home until a tap or new work.
 4. Change brightness, restart the board and check that the value and selected plan persist after reconnecting. Restore your preferred settings. Use the [offline demo](../README.md#try-a-safe-demo) for practice decisions. Actions on the live bridge reach ORC.
+5. On Freenove, check **Mic wake** beside **Rotate** in both orientations. With **Off**, a clap should leave the 20-minute screensaver running. Select **Medium**, restart and confirm the setting. Test a clap after a second of quiet on the screensaver. Compare Low and High at the same distance. Both CYDs should still show a full-width Rotate row.
+6. Connect a USB data host while the Freenove screensaver is active. Verify it returns to Home and stays there past both idle thresholds. Unplug and check that the screensaver starts after 20 quiet minutes and deep sleep after 60 quiet minutes total. Check current draw, loss of the radio link and no wake on a clap. Tap to wake and confirm a fresh boot, no accidental action and a restored bridge. Repeat with manual **Sleep** and a short BOOT press. Verify a held wake touch does nothing until released.
 
 ## Choose the update connection
 
@@ -46,6 +48,19 @@ bun run demo COM3
 The optional check requires pyserial. It verifies the local build and the running profile, rotates from idle Home and restores the layout. Check upload hashes, then test **Requests** and **Notifications** with the offline demo. Stop the demo before running the [USB bridge](../README.md#connect-to-orc).
 
 Tap **ORC** to open [Settings](../README.md#device-settings). Choose **Rotate** or **Invert colors** and tap **Back** when finished. Brightness starts at 50% on a fresh install. Rotation, inversion and the selected brightness survive restarts and normal firmware updates. If the display is blank or distorted, verify the panel and wiring before changing profiles. Both CYD profiles use the same MCU and a successful upload cannot distinguish them.
+
+## Prepare a signed automatic update
+
+The release owner uses PowerShell 7.2 or later on Windows and the project's Python environment. Keep signing separate from operating a bridge. The public key in `src/release_key.inc` is shared by the bridge and firmware. An empty string disables automatic updates.
+
+* For a new publisher only, run `./sign-release.ps1 -Initialize` once from a trusted checkout. This creates a P-256 key protected by Windows DPAPI for the current user in `~/.orc/buddy-release.dpapi`. The tool refuses to replace an existing key or pin. Protect the signing account and preserve its recovery material privately. Other processes running under that account can use DPAPI too. Never distribute the private file.
+* Ship the public pin to devices and bridges through a trusted initial installation. A key change requires another trusted installation. Increment `BUDDY_RELEASE` in `src/release.h` before each stable release. Release numbers are positive 32-bit integers and must increase even for a replacement build.
+* Build clean production profiles with bench flags unset. For each profile run the local image check, then `./sign-release.ps1 -Board fnk0104b -Python ./.venv/Scripts/python.exe` with the matching board name. The signer checks the production marker, release identity, pin, image size and checksum. It writes `buddy-fnk0104b.bin` and `buddy-fnk0104b.json` under `.pio/build/fnk0104b/`. Use the corresponding pairs for CYD.
+* After review, attach both files for each supported board to the same stable GitHub release in `niradler/orc-buddy`. Use a tag such as `v1.2.3`. The script never publishes. Never include a bootloader, partition image or credentials in an OTA asset.
+
+Before rollout, test on a spare board with a separate signing identity. Verify manual mode, opt-in, revocation, a different paired computer, an interrupted write, a newer valid release and a reboot into the opposite slot. Never use a test signing key for release builds.
+
+For GitHub Actions signing, the repository secret `BUDDY_RELEASE_SIGNING_KEY` holds Base64-encoded PKCS#8 DER. Only a trusted release job should receive it. Import it in memory, compare the derived public key with the checked-in pin, and sign the [canonical manifest](protocol.md#signed-automatic-updates). Never give the secret to pull-request code or include it in commands, logs, caches or artifacts. The bridge needs only the public pin. The local signing tool uses Windows DPAPI and never calls GitHub. Keep separate recovery material because GitHub only returns secret metadata.
 
 ## Install a Freenove release bundle
 

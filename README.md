@@ -55,7 +55,9 @@ The **Session tokens** figure counts input and output over the whole session. **
 
 ### Idle screen and sound
 
-After 20 quiet minutes on Home, the ORC diamond rotates slowly. A disconnected Buddy shows a stationary diamond and waits for the bridge. Work, pending requests, unread or new notifications and taps keep Home awake or bring it back. Without a USB data host, Freenove turns the backlight off after two minutes without touch, even on a charge-only cable. Tap once to wake. The bridge stays connected.
+On Freenove, a USB data host keeps the dashboard visible indefinitely. Connecting one dismisses the screensaver. Unplugging starts a fresh idle timer. A charge-only cable counts as unplugged.
+
+Without a USB host, Freenove shows a slowly rotating ORC diamond after **20 quiet minutes** on Home and enters deep sleep after **60 quiet minutes total**. CYD keeps its 20-minute screensaver while connected to the bridge. Work, pending requests, unread or new notifications and taps keep Home awake or bring it back. Deep sleep turns off the display, microphone and radios. **Tap the screen or briefly press BOOT** to restart Buddy and let the bridge reconnect. Sound and incoming work cannot wake it from deep sleep.
 
 Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. Firmware can detect the audio driver but cannot tell if a speaker is attached. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
 
@@ -65,7 +67,9 @@ Tap the **ORC** diamond button in the top left to open **Settings**, even when o
 
 - Tap **Appearance** at the top right of Settings to open the theme picker. **Follow ORC** (the default) follows the active bridge's workspace setting. Dark maps to **Charcoal** and Light maps to **Light**. Choose **Black** for ORC's black background, which the web app stores only in the browser. Selecting **Charcoal**, **Black** or **Light** overrides the bridge until you select **Follow ORC** again. The choice is saved on the board.
 - **Rotate** switches between portrait and landscape. **Invert colors** toggles the panel colors. Buddy remembers both settings after a restart.
-- Use **−** and **+** to adjust **Brightness**. Buddy starts at 50% and remembers your last setting after a restart. **Sleep** turns the screen off. Tap the screen to wake it.
+- Use **−** and **+** to adjust **Brightness**. Buddy starts at 50% and remembers your last setting after a restart. **Sleep** requests immediate deep sleep on Freenove, even on USB. On CYD it turns off the backlight until a tap or an alert.
+- On Freenove, tap **Mic wake** to cycle through **Off** (default), **Low**, **Medium** and **High**. Try **Medium** first. Choose **Low** if background noise wakes the screen, or **High** for quieter sounds. Buddy remembers the setting. Allow about half a second after the screensaver starts, then clap or speak nearby. A detected sound returns to Home and restarts the idle timer, even with the speaker muted.
+  Buddy measures sound levels locally only during the screensaver. Listening uses extra power. Buddy does not save or transmit audio.
 - **Pairing** opens the trusted computer list. Tap **Add PC** to pair over Bluetooth on any supported board.
 
 ## Build firmware from source
@@ -109,7 +113,7 @@ Stop any running bridge first. Keep only the target Buddy powered during Bluetoo
 
 Buddy remembers up to four computers. Reconnecting uses the same entry. A legacy **USB computer** entry learns the computer name on its next authenticated wireless feed when the name is unique. Plugging a cable in does not pair a computer.
 
-On Freenove, open **ORC** → **Pairing** to see names and connection status. The active computer is highlighted. Tap a name to switch when its next valid snapshot arrives. Keep using the current feed while the other computer is offline. Tap **Cancel** on the waiting row to stay on the current computer. Tap **…** and hold **Forget** to revoke access. On CYD, stop the previous bridge before switching and tap the name to open **Forget**.
+On Freenove, open **ORC** → **Pairing** to see names and connection status. The active computer is highlighted. Tap a name to switch when its next valid snapshot arrives. Keep using the current feed while the other computer is offline. Tap **Cancel** on the waiting row to stay on the current computer. Tap **…** to manage a computer. On CYD, stop the previous bridge before switching and tap the name to manage it. To revoke access, choose **Forget computer** if shown, then hold **Forget**.
 
 If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
 
@@ -131,6 +135,18 @@ For automatic recovery on a trusted network with Freenove, run `python radio.py 
 
 Use one bridge per trusted computer on Freenove and only one bridge at a time on CYD. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
 
+### Automatic updates from a trusted computer
+
+Automatic updates are off by default. First install firmware with a trusted release public key using USB or the [manual OTA procedure](#update-firmware-over-the-air). Run the wireless PC bridge from the matching checkout. Builds with an empty `src/release_key.inc` and bench builds support manual updates only.
+
+1. On Buddy, open **ORC → Pairing**. Tap **…** next to the chosen computer on Freenove or tap the computer name on CYD.
+2. Hold **On 1s** and release. Check that **Auto updates: On** appears. This selects one computer and replaces any previous selection. It uses the existing pairing key.
+3. To stop automatic updates, hold **Off 1s** on that screen. Forgetting the computer or replacing the pairings over USB also revokes access.
+
+The active wireless bridge checks [Buddy releases](https://github.com/niradler/orc-buddy/releases) on an eligible dashboard refresh, at most once every six hours while the process runs. Only the latest stable release with a valid signature, a newer release number and a matching board image qualifies. A beta or a ZIP with a checksum alone cannot install automatically. The PC downloads and verifies the candidate while the dashboard stays connected.
+
+Buddy rechecks permission and the release signature before it writes. It waits for Home, a minute without touch, a fresh feed, no active work, unread alerts or pending actions, and working touch and audio. Freenove also requires a USB data host or an estimated battery voltage of 3.75–4.35 V. Keep power connected during the update. The bridge reconnects and checks the running release, build and slot. If a write fails, that release number is blocked from automatic retry. Check the device before using manual recovery. See [preparing signed releases](docs/firmware.md#prepare-a-signed-automatic-update).
+
 ### Update firmware over the air
 
 Use OTA when there is no USB data cable. Keep Buddy powered and stop any running bridge, including the background bridge. Wait for the display to return to offline Home. The board must already have OTA-capable firmware and this computer must be [paired](#trust-a-computer-over-bluetooth). Install the [radio dependencies](#wireless-pairing) first.
@@ -145,7 +161,9 @@ Use OTA when there is no USB data cable. Keep Buddy powered and stop any running
 | Wi-Fi | `python radio.py --wifi 192.0.2.10 --check` | `python radio.py --wifi 192.0.2.10 --update .pio/build/cyd-st7789/firmware.bin` |
 | Bluetooth | `python radio.py --ble --check` | `python radio.py --ble --update .pio/build/cyd-st7789/firmware.bin` |
 
-Match the board name and all 12 hash characters on the display and in the terminal. If they match, hold **Install** for one second within a minute. Otherwise tap **Cancel**. BLE can take several minutes. Keep power connected through the restart.
+Home stays visible while the computer finds and authenticates Buddy. Use the current Wi-Fi address when available to avoid Bluetooth discovery. Wait for the terminal to confirm that Buddy drew the prompt. Older versions may only report that the offer was sent.
+
+Match the board name and all 12 hash characters on the display and in the terminal. If they match, hold **Install** for one second and release. Otherwise tap **Cancel**. With current firmware and `radio.py`, you have **three minutes** from the first complete prompt frame. The firmware already running on Buddy controls this countdown, so an upgrade from a one-minute version still gives you one minute. Older updaters can disconnect early. If Home stays visible, check the connection and running version before trying again. BLE can take several minutes. Keep power connected through the restart.
 
 Run the same check again, using the new IP if it changed. Confirm the same board, the other app slot and `updating: false` before restarting the bridge. An interrupted write leaves the original slot selected. If the final acknowledgement is lost, check which slot booted before doing anything else. Use [USB recovery](docs/firmware.md#build-and-flash-from-source) if neither paired connection works.
 
@@ -165,7 +183,7 @@ Windows checks every minute and starts the worker if it has stopped. Duplicate s
 
 ### Change device settings
 
-To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--theme follow`, `--theme charcoal`, `--theme black` or `--theme light` to save a theme. Use `--brightness 75` (1–100, saved across restarts), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Only Freenove measures battery voltage. Its battery percentage is a voltage-based estimate and may read high on USB power.
+To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--theme follow`, `--theme charcoal`, `--theme black` or `--theme light` to save a theme. Use `--brightness 75` (1–100, saved across restarts), `--orientation landscape` or `--orientation portrait` to control the display. On CYD, use `--sleep` or `--no-sleep` for the backlight. On Freenove, `--sleep` disconnects the radio after acknowledgment. Wake it locally before sending more commands. Use `--check` to see device status. Only Freenove measures battery voltage. Its battery percentage is a voltage-based estimate and may read high on USB power.
 
 ## Verify a build
 

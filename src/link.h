@@ -15,6 +15,7 @@ void clearFragments();
 void receiveRadioFrame(const uint8_t *data, size_t size, Link link);
 #endif
 bool beginLinks();
+void stopLinksForSleep();
 bool bluetoothActive();
 bool networkSaved();
 bool switchRadio();

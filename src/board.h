@@ -8,6 +8,8 @@ static_assert(SCREEN_W == 240 && SCREEN_H == 320, "Unsupported Buddy layout");
 #if defined(BUDDY_FNK0104B)
 #define BUDDY_ES8311
 #define BUDDY_BATTERY
+#define BUDDY_DEEP_SLEEP
+constexpr int PIN_BOOT = 0;
 constexpr int PIN_BAT_ADC = 9; // 1:2 divider
 constexpr int PIN_TOUCH_SDA = 16;
 constexpr int PIN_TOUCH_SCL = 15;
@@ -25,6 +27,11 @@ constexpr int PIN_TOUCH_INT = 36;
 #endif
 
 namespace board {
+#ifdef BUDDY_DEEP_SLEEP
+constexpr bool offlineSaver = true;
+#else
+constexpr bool offlineSaver = false;
+#endif
 constexpr int defaultBrightness = 50;
 constexpr const char *name = BUDDY_BOARD;
 #ifdef TFT_INVERSION_ON

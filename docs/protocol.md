@@ -80,12 +80,34 @@ The device discards incomplete transfers after five seconds without a piece, on 
 
 Status includes `theme` (saved choice), `effective_theme` (rendered palette) and `appearance_open`. Send `{"cmd":"control","field":"theme","value":"follow"}` to follow the active workspace. The board uses Charcoal for dark or missing metadata and Light for light. Only accepted snapshots affect the palette. Standby peers have no effect. Local overrides `charcoal`, `black` and `light` persist across restarts without changing ORC settings. Inversion remains an independent LCD setting.
 
+Send `{"cmd":"control","field":"sleep","value":true}` last. On Freenove, `{"ack":"control","ok":true,"deep_sleep":true}` means the board accepted deep sleep and will disconnect. Do not poll for status until a tap or BOOT press restarts it. The board rejects sleep if it cannot arm wake or would lose an outstanding action lock. A live status retains `battery_sleep:false` for compatibility. On CYD, the usual control acknowledgment applies and `false` wakes the backlight. Mic wake is a local screensaver setting only.
+
 Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The `brightness` control accepts an integer from 1 to 100 and saves it across restarts. The default is 50. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.
 
 ## Firmware updates
 
-The firmware uses the existing paired session on BLE or Wi-Fi. No update server or extra port is opened. Status includes `ota_size` (the inactive slot capacity), `app_slot` and `updating`. After checking the production image, send `{"cmd":"update","board":"cyd","size":123456,"sha256":"<64 lowercase hex characters>"}` while Buddy is idle on offline Home.
+The firmware uses the existing paired session on BLE or Wi-Fi. No update server or extra port is opened. Status includes `ota_size` (the inactive slot capacity), `app_slot` and `updating`. For a manual update, after checking the production image, send `{"cmd":"update","board":"cyd","size":123456,"sha256":"<64 lowercase hex characters>"}` while Buddy is idle on offline Home.
 
-The device shows the board and first 12 digest characters. Approval requires a one-second hold within 60 seconds. The device acknowledges with `{"ack":"update","ok":true,"offset":0}` only after acceptance and opening the inactive slot. A denial or error returns `ok: false`. Never retry automatically.
+When status advertises `ota_prompt_ack: true`, the client can add `"prompt_ack":true` to the offer. After pushing the complete prompt frame to the panel, Buddy sends `{"ack":"update_prompt","hash":"<first 12 digest characters>"}` once. Check the hash before showing instructions. This message never authorizes transfer. Older clients omit the field and receive no extra message. Status also reports `app_elf_sha256`, the SDK-configured prefix of the running build's ELF hash (16 hexadecimal characters on Freenove). Compare it with the same prefix of the local ELF hash. The OTA binary has a separate digest.
 
-Encrypt each binary frame with the normal session sequence and direction. The first plaintext byte is `0x04`, followed by 1024 application bytes, except that the final chunk can be shorter. Require the exact cumulative `offset` acknowledgement at each 4096 bytes and at the end. The final acknowledgement follows digest, profile, ESP image and boot selection checks. A disconnect or 20 seconds without a chunk aborts the current write. The board checks initialization on its next boot before marking the app valid. A compatible rollback-enabled bootloader is required for automatic rollback. This protocol authenticates a trusted computer, not a release publisher.
+The device shows the board and first 12 digest characters. Status advertises the physical approval window in seconds as `ota_approval_s: 180`. A missing field means 60 seconds. The client accepts only 60 or 180 and allows five additional seconds to receive the reply. The device starts the countdown after it pushes the first complete prompt frame. A redraw never restarts it. Hold Install for one second and release before expiry. The device acknowledges with `{"ack":"update","ok":true,"offset":0}` only after acceptance and opening the inactive slot. A denial or error returns `ok: false`. Never retry automatically.
+
+### Signed automatic updates
+
+Status reports `firmware_id` as `ORC-BUDDY/<board>/stable/<number>`, `ota_attempt` as the highest attempted automatic release, and `auto_update` for the requesting paired key. No remote command grants this permission. Only an eligible active session receives `auto_update: true` in a successful snapshot acknowledgment. The bridge waits for another eligible acknowledgment after checking the release, then pauses normal traffic on that connection.
+
+The JSON manifest contains exactly `board`, `release`, `size`, `sha256` and `signature`. Add `cmd` set to `auto_update` for the offer. Sign the ASCII bytes below with ECDSA P-256 and SHA-256. Use LF after every line including the last, decimal integers without leading zeroes, a lowercase hex image digest and a Base64-encoded DER signature.
+
+```text
+ORC-BUDDY-OTA-V1
+<board>
+<release>
+<size>
+<sha256>
+```
+
+Both sides reject stale numbers, wrong profiles and invalid signatures. The board checks the current paired identity and idle conditions again and saves the attempted number before opening the inactive slot. A declined automatic offer cannot become a manual approval. No image data flows before the successful offset-zero reply. Manual offers always keep the display confirmation.
+
+### Transfer and reboot
+
+Encrypt each binary frame with the normal session sequence and direction. The first plaintext byte is `0x04`, followed by 1024 application bytes, except that the final chunk can be shorter. Require the exact cumulative `offset` acknowledgement at each 4096 bytes and at the end. The final acknowledgement follows digest, profile, ESP image and boot selection checks. A disconnect or 20 seconds without a chunk aborts the current write. The board checks initialization on its next boot before marking the app valid. A compatible rollback-enabled bootloader is required for automatic rollback. Only the signed automatic path authenticates the release publisher.

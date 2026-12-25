@@ -15,6 +15,9 @@ struct Store {
   Entry slots[capacity];
 } records{};
 Preferences *prefs;
+uint8_t updateOwner[32]{};
+bool updatesEnabled;
+uint32_t lastAttempt;
 Entry candidate{};
 mbedtls_ecp_keypair ephemeral;
 String commitment, publicKey, digits;
@@ -115,6 +118,11 @@ bool derive(const String &peer, const String &challenge) {
 } // namespace
 void begin(Preferences &store) {
   prefs = &store;
+  updatesEnabled = store.isKey("otaOwner") &&
+                   store.getBytesLength("otaOwner") == sizeof(updateOwner) &&
+                   store.getBytes("otaOwner", updateOwner,
+                                  sizeof(updateOwner)) == sizeof(updateOwner);
+  lastAttempt = store.getUInt("otaAttempt", 0);
   if (store.isKey("computers")) {
     if (store.getBytesLength("computers") == sizeof(records))
       store.getBytes("computers", &records, sizeof(records));
@@ -152,14 +160,44 @@ int freeSlot() {
       return i;
   return -1;
 }
+bool autoUpdates(int i) {
+  uint8_t id[32];
+  return updatesEnabled && keyAt(i) &&
+         !mbedtls_sha256_ret(keyAt(i), 32, id, 0) &&
+         !memcmp(updateOwner, id, sizeof(id));
+}
+static bool saveOwner(const uint8_t *key) {
+  uint8_t id[32]{};
+  if ((key && mbedtls_sha256_ret(key, 32, id, 0)) ||
+      prefs->putBytes("otaOwner", id, sizeof(id)) != sizeof(id))
+    return false;
+  memcpy(updateOwner, id, sizeof(id));
+  updatesEnabled = key != nullptr;
+  return true;
+}
+bool setAutoUpdates(int i, bool allow) {
+  return keyAt(i) && saveOwner(allow ? keyAt(i) : nullptr);
+}
+uint32_t attemptedRelease() { return lastAttempt; }
+bool recordAttempt(uint32_t release) {
+  if (release <= lastAttempt ||
+      prefs->putUInt("otaAttempt", release) != sizeof(release))
+    return false;
+  lastAttempt = release;
+  return true;
+}
 bool forget(int i) {
   if (!keyAt(i))
+    return false;
+  if (autoUpdates(i) && !setAutoUpdates(i, false))
     return false;
   Store next = records;
   next.slots[i] = {};
   return save(next);
 }
 bool recover(const uint8_t *key) {
+  if (updatesEnabled && !saveOwner(nullptr))
+    return false;
   Store next = {};
   memcpy(next.slots[0].key, key, 32);
   strcpy(next.slots[0].label, "USB computer");
