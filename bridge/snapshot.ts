@@ -40,6 +40,7 @@ export type SnapshotInput = {
   tokensToday: number | null;
   limits?: Quota[];
   computer?: string;
+  theme?: BuddySnapshot["theme"];
   /** Celebrate mood holds until this timestamp (ms) after a fresh completion. */
   celebrateUntil?: number;
 };
@@ -321,6 +322,7 @@ export function composeSnapshot(input: SnapshotInput): BuddySnapshot {
     v: BUDDY_PROTOCOL_VERSION,
     t: Math.floor(now / 1000),
     mood,
+    ...(input.theme ? { theme: input.theme } : {}),
     ...(input.computer ? { computer: input.computer } : {}),
     ...(input.limits?.length ? { limits: input.limits } : {}),
     latest: Math.max(0, ...notifications.map((n) => Math.floor(n.created_at / 1000))),

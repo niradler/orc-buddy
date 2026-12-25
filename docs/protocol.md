@@ -25,6 +25,7 @@ Dashboard extensions are optional on v1. All timestamps below are Unix seconds.
 
 | Field | Meaning |
 | --- | --- |
+| `theme` | Optional `dark` or `light` from `GET /api/settings`. The bridge checks in the background about every ten seconds and forwards only this field. A failed read preserves the last successful value. |
 | `computer` | Short hostname, up to 24 characters. Only an authenticated wireless connection can replace a generic USB label. |
 | `limits` | Up to eight rows with `provider`, `window`, whole percentage `used`, reset time `reset` and optional icon key `brand` (`codex`, `claude`, `alibaba`). Unknown values are null. Missing readings can have status `signed_out` or `unavailable`. |
 | `tokens_today` | Sum of `total_tokens` from hourly buckets since local midnight on the bridge. Null when unavailable or scoped to a project. The bridge skips account usage in project mode and otherwise polls quotas independently at most once a minute. |
@@ -76,6 +77,8 @@ Read the authenticated status before sending snapshots. When `ble_chunk` is abse
 The device discards incomplete transfers after five seconds without a piece, on disconnect, or when a new message begins. Orphan continuations and frames over 65,536 bytes are ignored. The same framing applies on Wi-Fi. USB and both radios share the receive buffer on CYD. Run one bridge at a time.
 
 ### Display controls
+
+Status includes `theme` (saved choice), `effective_theme` (rendered palette) and `appearance_open`. Send `{"cmd":"control","field":"theme","value":"follow"}` to follow the active workspace. The board uses Charcoal for dark or missing metadata and Light for light. Only accepted snapshots affect the palette. Standby peers have no effect. Local overrides `charcoal`, `black` and `light` persist across restarts without changing ORC settings. Inversion remains an independent LCD setting.
 
 Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The `brightness` control accepts an integer from 1 to 100 and saves it across restarts. The default is 50. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.
 

@@ -82,6 +82,8 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
       .slice(0, 24) || "Computer";
   let limits: NonNullable<BuddySnapshot["limits"]> = [];
   let quotaDue = 0;
+  let theme: BuddySnapshot["theme"];
+  let themeDue = 0;
   const chatPending = new Map<string, ChatPendingRequest[]>();
   const mirrored = new Set<string>();
   const watchers = new Map<string, AbortController>();
@@ -169,6 +171,7 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
       unread: notifications.unread,
       tokensToday,
       computer,
+      theme,
       limits,
       celebrateUntil,
     });
@@ -182,6 +185,19 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
     }
     refreshing = true;
     try {
+      // Keep settings off the critical path. A temporary failure leaves the last
+      // good value intact and an older server can still serve the dashboard.
+      if (Date.now() >= themeDue) {
+        themeDue = Date.now() + BUDDY_KEEPALIVE_MS;
+        void api
+          .theme()
+          .then((next) => {
+            if (stopped || theme === next) return;
+            theme = next;
+            scheduleRefresh();
+          })
+          .catch(() => {});
+      }
       if (!projectId && api.quotas && Date.now() >= quotaDue) {
         quotaDue = Date.now() + 60000;
         void api

@@ -1,3 +1,4 @@
+#include "../src/appearance.h"
 #include "../src/idle.h"
 #include "../src/recent.h"
 #include "../src/switch.h"
@@ -24,7 +25,40 @@ void checkRecentLayout(bool wide) {
   assert(list.rowAt(20, list.top() + list.step(), 3, 16) == -1);
 }
 
+void checkAppearance() {
+  using namespace appearance;
+  Theme selection = Theme::Follow;
+  assert(!parse("unknown", selection) && !parse(nullptr, selection));
+  assert(resolve(selection, nullptr) == Theme::Charcoal);
+  assert(resolve(selection, "dark") == Theme::Charcoal);
+  assert(resolve(selection, "light") == Theme::Light);
+  assert(resolve(selection, "bad") == Theme::Charcoal);
+  for (int i = 0; i < count; ++i) {
+    assert(parse(key(Theme(i)), selection) && selection == Theme(i));
+    if (i) {
+      assert(resolve(selection, "light") == selection);
+      assert(resolve(selection, "dark") == selection);
+      auto p = palette(selection);
+      assert(p.foreground != p.bg && p.panel != p.bg &&
+             p.progress != p.divider);
+      assert(p.onAccent != p.warning && p.onAccent != p.success &&
+             p.onAccent != p.error);
+    }
+    for (int wide = 0; wide <= 1; ++wide) {
+      auto r = option(wide, i);
+      assert(r.y > 46 && r.y + 41 <= (wide ? 240 : 320));
+      assert(r.contains(10, r.y) && r.contains(r.x + r.width - 1, r.y + 40));
+      assert(!r.contains(9, r.y) && !r.contains(10, r.y + 41));
+      if (i)
+        assert(!option(wide, i - 1).contains(10, r.y));
+    }
+  }
+  assert(palette(Theme::Black).bg == 0);
+  assert(palette(Theme::Light).foreground == rgb565(0x25262a));
+}
+
 int main() {
+  checkAppearance();
   assert(
       !std::strcmp(cacheEvent(CacheWindow::Unknown, true, true), "Cache hit"));
   assert(!std::strcmp(cacheEvent(CacheWindow::Unknown, true, false),

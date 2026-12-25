@@ -117,6 +117,21 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
     baseUrl,
     headers,
     client,
+    // Workspace settings contain unrelated preferences. Expose only the theme.
+    theme: async (): Promise<"light" | "dark" | undefined> => {
+      const res = await fetch(`${baseUrl}/api/settings`, {
+        headers,
+        signal: AbortSignal.timeout(3000),
+        redirect: "error",
+      });
+      if (!res.ok) throw new Error("Workspace settings unavailable");
+      const settings: unknown = await res.json();
+      if (settings && typeof settings === "object" && "theme" in settings) {
+        const { theme } = settings;
+        if (theme === "dark" || theme === "light") return theme;
+      }
+      return undefined;
+    },
     sessions: async () => unwrap(await client.sessions.live({ active: true })).sessions,
     sessionCache: async (id: string) => {
       const { totals, output_tokens, latest } = unwrap(await client.sessions.cacheUsage(id));

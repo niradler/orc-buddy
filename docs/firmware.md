@@ -18,7 +18,8 @@ Both CYDs start with Bluetooth and switch to Wi-Fi after [network setup](../READ
 
 1. Check the upload hashes. With the bridge stopped and Home idle, run the `--both` check below. It restores the original orientation. On a CYD, check colors and touch on the panel as well. USB status can confirm driver initialization only.
 2. Start the [USB bridge](../README.md#connect-to-orc). Open **Plans**, select a window, then open **Sessions**. With 15 recent sessions and no extra pinned work, expect three pages of five. A session can show totals before its cache reading arrives.
-3. Change brightness, restart the board and check that the value and selected plan persist after reconnecting. Restore your preferred settings. Use the [offline demo](../README.md#try-a-safe-demo) for practice decisions. Actions on the live bridge reach ORC.
+3. Open **ORC → Appearance** and select **Light**, **Black** and **Charcoal**. Check text, provider icons and status colors in both orientations. Select **Follow ORC** to return to the workspace theme. A disconnected board shows a stationary ORC diamond. After 20 quiet minutes on connected Home, the diamond rotates until a tap or new work.
+4. Change brightness, restart the board and check that the value and selected plan persist after reconnecting. Restore your preferred settings. Use the [offline demo](../README.md#try-a-safe-demo) for practice decisions. Actions on the live bridge reach ORC.
 
 ## Choose the update connection
 

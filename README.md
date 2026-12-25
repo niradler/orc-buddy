@@ -55,7 +55,7 @@ The **Session tokens** figure counts input and output over the whole session. **
 
 ### Idle screen and sound
 
-After 20 quiet minutes on Home, the bot and rotating ORC mark appear. Work, pending requests, unread or new notifications and taps keep Home awake or bring it back. Without a USB data host, Freenove turns the backlight off after two minutes without touch, even on a charge-only cable. Tap once to wake. The bridge stays connected.
+After 20 quiet minutes on Home, the ORC diamond rotates slowly. A disconnected Buddy shows a stationary diamond and waits for the bridge. Work, pending requests, unread or new notifications and taps keep Home awake or bring it back. Without a USB data host, Freenove turns the backlight off after two minutes without touch, even on a charge-only cable. Tap once to wake. The bridge stays connected.
 
 Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. Firmware can detect the audio driver but cannot tell if a speaker is attached. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
 
@@ -63,6 +63,7 @@ Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. 
 
 Tap **ORC ☰** in the top left to open **Settings**, even when offline. Tap **Back** to close it. Opening Settings cancels an unfinished confirmation and restarts the request review. If a response is being sent, wait for its result first.
 
+- **Appearance** opens the theme picker. **Follow ORC** (the default) follows the active bridge's workspace setting. Dark maps to **Charcoal** and Light maps to **Light**. Choose **Black** for ORC's black background, which the web app stores only in the browser. Selecting **Charcoal**, **Black** or **Light** overrides the bridge until you select **Follow ORC** again. The choice is saved on the board.
 - **Rotate** switches between portrait and landscape. **Invert colors** toggles the panel colors. Buddy remembers both settings after a restart.
 - Use **−** and **+** to adjust **Brightness**. Buddy starts at 50% and remembers your last setting after a restart. **Sleep** turns the screen off. Tap the screen to wake it.
 - **Pairing** opens the trusted computer list. Tap **Add PC** to pair over Bluetooth on any supported board.
@@ -164,7 +165,7 @@ Windows checks every minute and starts the worker if it has stopped. Duplicate s
 
 ### Change device settings
 
-To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--brightness 75` (1–100, saved across restarts), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Only Freenove measures battery voltage. Its battery percentage is a voltage-based estimate and may read high on USB power.
+To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--theme follow`, `--theme charcoal`, `--theme black` or `--theme light` to save a theme. Use `--brightness 75` (1–100, saved across restarts), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Only Freenove measures battery voltage. Its battery percentage is a voltage-based estimate and may read high on USB power.
 
 ## Verify a build
 

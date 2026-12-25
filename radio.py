@@ -306,7 +306,7 @@ class Outbox:
 
 def controls(args):
     settings = []
-    for field in ("volume", "brightness", "orientation", "mute", "sleep", "chime"):
+    for field in ("volume", "brightness", "theme", "orientation", "mute", "sleep", "chime"):
         value = getattr(args, field, None)
         if value is not None:
             settings.append({"cmd": "control", "field": field, "value": value})
@@ -545,6 +545,7 @@ async def main():
     parser.add_argument(
         "--brightness", type=int, metavar="1..100", choices=range(1, 101)
     )
+    parser.add_argument("--theme", choices=("follow", "charcoal", "black", "light"))
     parser.add_argument("--orientation", choices=("portrait", "landscape"))
     parser.add_argument("--mute", action=argparse.BooleanOptionalAction)
     parser.add_argument("--sleep", action=argparse.BooleanOptionalAction)

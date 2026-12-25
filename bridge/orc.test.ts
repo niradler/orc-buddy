@@ -198,3 +198,26 @@ test("missing expiry preserves measured hit, miss and time independently of life
     server.stop(true);
   }
 });
+
+test("only a validated workspace theme leaves settings", async () => {
+  let theme: unknown = "light";
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      if (new URL(req.url).pathname !== "/api/settings" || req.method !== "GET")
+        return new Response(null, { status: 404 });
+      return Response.json({ theme, other: "private" });
+    },
+  });
+  try {
+    const api = createBuddyApi({ baseUrl: server.url.origin });
+    expect(await api.theme()).toBe("light");
+    theme = "dark";
+    expect(await api.theme()).toBe("dark");
+    for (theme of ["black", { name: "light" }, ["dark"], null, undefined])
+      expect(await api.theme()).toBeUndefined();
+  } finally {
+    server.stop(true);
+  }
+});

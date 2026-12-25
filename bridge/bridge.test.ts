@@ -60,6 +60,7 @@ function fakeApi(state: FakeState) {
     baseUrl: "http://127.0.0.1:7700",
     headers: {},
     client: {},
+    theme: async () => undefined,
     sessions: async () => state.sessions,
     recentSessions: async () => [],
     sessionCache: async () => null,
@@ -147,6 +148,31 @@ afterEach(() => {
 const settle = () => Bun.sleep(30);
 
 describe("runBridge", () => {
+  test("a slow settings read never delays work and a theme change publishes a snapshot", async () => {
+    mockFetch();
+    const transport = fakeTransport();
+    const { api } = fakeApi({
+      sessions: [],
+      notifications: { notifications: [], unread: 0, has_more: false },
+      humanRequests: [],
+      waiting: [],
+    });
+    const deferred = Promise.withResolvers<"light">();
+    api.theme = mock(() => deferred.promise);
+    const bridge = await runBridge({ api, transport, debounceMs: 1 });
+    try {
+      expect(bridge.snapshot()).toBeTruthy();
+      expect(bridge.snapshot()?.theme).toBeUndefined();
+      deferred.resolve("light");
+      await settle();
+      expect(bridge.snapshot()?.theme).toBe("light");
+      expect(api.theme).toHaveBeenCalledTimes(1);
+      expect(transport.sent.at(-1)).toMatchObject({ theme: "light" });
+    } finally {
+      await bridge.stop();
+    }
+  });
+
   test("rejects out-of-project actions, hidden notification IDs and display-only questions", async () => {
     mockFetch();
     const transport = fakeTransport();

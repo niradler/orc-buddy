@@ -318,6 +318,14 @@ class ControlTests(unittest.TestCase):
             ],
         )
 
+    def test_theme_control_only_when_selected(self):
+        self.assertEqual(controls(SimpleNamespace(theme=None)), [])
+        for theme in ("follow", "charcoal", "black", "light"):
+            self.assertEqual(
+                controls(SimpleNamespace(theme=theme)),
+                [{"cmd": "control", "field": "theme", "value": theme}],
+            )
+
     def test_chime_is_explicit_and_last(self):
         self.assertEqual(controls(SimpleNamespace(chime=None)), [])
         self.assertEqual(

@@ -55,6 +55,7 @@ export const BuddySnapshotSchema = z
     /** Unix seconds. */
     t: z.number().int().nonnegative(),
     mood: BuddyMoodSchema,
+    theme: z.enum(["dark", "light"]).optional(),
     computer: z.string().min(1).max(24).optional(),
     limits: z.array(QuotaSchema).max(8).optional(),
     activity: z
