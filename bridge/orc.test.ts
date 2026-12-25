@@ -153,3 +153,48 @@ test("session usage never adds cached input twice or invents an expiry", async (
     server.stop(true);
   }
 });
+
+test("missing expiry preserves measured hit, miss and time independently of lifetime totals", async () => {
+  let latest: unknown;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      Response.json({
+        totals: { input_tokens: 500, cached_input_tokens: 300 },
+        output_tokens: 100,
+        latest,
+      }),
+  });
+  try {
+    const api = createBuddyApi({ baseUrl: server.url.origin });
+    const sample = {
+      input_tokens: 100,
+      cached_input_tokens: 90,
+      recorded_at: "2026-01-01T00:00:00Z",
+      may_be_cold_after: null,
+    };
+    latest = sample;
+    expect(await api.sessionCache("s")).toEqual({
+      tokens: 600,
+      cached: 300,
+      last_hit: true,
+      cache_at: 1767225600,
+    });
+    latest = { ...sample, cached_input_tokens: 0 };
+    expect(await api.sessionCache("s")).toMatchObject({ last_hit: false, cache_at: 1767225600 });
+    latest = { ...sample, recorded_at: null };
+    expect(await api.sessionCache("s")).toEqual({ tokens: 600, cached: 300, last_hit: true });
+    for (const bad of [
+      null,
+      {},
+      { ...sample, input_tokens: 0, cached_input_tokens: 0 },
+      { ...sample, cached_input_tokens: 101 },
+    ]) {
+      latest = bad;
+      expect(await api.sessionCache("s")).toEqual({ tokens: 600, cached: 300 });
+    }
+  } finally {
+    server.stop(true);
+  }
+});

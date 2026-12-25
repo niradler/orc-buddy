@@ -71,6 +71,8 @@ export const BuddySnapshotSchema = z
             tokens: z.number().int().nonnegative().nullable(),
             cached: z.number().int().nonnegative().optional(),
             cold_after: z.number().int().positive().optional(),
+            last_hit: z.boolean().optional(),
+            cache_at: z.number().int().positive().optional(),
           })
           .strict(),
       )

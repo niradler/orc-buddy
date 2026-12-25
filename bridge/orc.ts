@@ -131,7 +131,22 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
       // Cache reads are already included in the input count. Use a single
       // accounting source for both numbers, including across compactions.
       const cold = Math.floor(Date.parse(latest?.may_be_cold_after ?? "") / 1000);
-      return { tokens, cached, ...(cold > 0 ? { cold_after: cold } : {}) };
+      const measured =
+        latest &&
+        Number.isSafeInteger(latest.input_tokens) &&
+        latest.input_tokens > 0 &&
+        Number.isSafeInteger(latest.cached_input_tokens) &&
+        latest.cached_input_tokens >= 0 &&
+        latest.cached_input_tokens <= latest.input_tokens;
+      const at = Math.floor(Date.parse(latest?.recorded_at ?? "") / 1000);
+      return {
+        tokens,
+        cached,
+        ...(cold > 0 ? { cold_after: cold } : {}),
+        ...(measured
+          ? { last_hit: latest.cached_input_tokens > 0, ...(at > 0 ? { cache_at: at } : {}) }
+          : {}),
+      };
     },
     recentSessions: async (projectId?: string | null) => {
       // History is ordered by last activity. The public API has no project filter.
