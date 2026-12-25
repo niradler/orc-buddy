@@ -19,11 +19,35 @@ Each snapshot carries `v`, Unix seconds `t`, `mood`, `sessions`, `needs_you`, `r
 {"cmd":"respond","id":"request-id","version":1,"decision":"deny","seq":42}
 ```
 
-Dashboard extensions are optional on v1. `computer` is the short hostname (24 characters maximum), used only to replace a generic USB label on an authenticated wireless connection. `limits` has up to eight rows with an optional provider icon key `brand` (codex, claude, alibaba), `provider`, `window`, whole percentage `used` and Unix reset seconds `reset`. Unknown values are null. A missing reading can have status `signed_out` or `unavailable`. The tokens_today field sums total_tokens from hourly usage report buckets for the bridge's local calendar day. A null value indicates unavailable or project-scoped usage. Session tokens are lifetime values. The optional cached count is the cached subset of the session total. When measured, tokens equals input_tokens plus output_tokens from the same SDK session cache report. Cached reads are included once in input. The optional cold_after value is the Unix second indicated by latest.may_be_cold_after. A passed threshold signals possible eviction. When cold_after is absent, optional last_hit reports whether the latest request reused any input tokens, and cache_at records that observation in Unix seconds. A miss requires a positive input count with zero cached reads. Missing or invalid measurements have no hit flag. A hit is historical evidence only. It never sets an expiry. Only visible session IDs are queried. Cache reads refresh separately from the main feed. The bridge skips account usage in project mode and polls quotas independently at most once a minute. `activity` holds the last 15 visible sessions by activity, plus older waiting and working sessions. Waiting and working are mutually exclusive. Rows have name, agent, state and tokens. Optional id is the stable ORC session ID, at is last activity in Unix seconds, model is a display label and request links to a visible needs_you ID. Only a current live wait or a matching pending request can mark a row waiting. History alone cannot claim to be working. Hidden sessions and automated jobs are excluded. History uses the SDK's active=false query, scoped on the bridge to the project when configured. Snapshot limits are 64 KiB and 1024 JSON member and array slots. Under pressure the bridge shortens recent history and notification lists before dropping whole requests or pinned sessions. `latest` is the newest notification time in Unix seconds, or zero. A notification's optional `request` points to a visible pending versioned request. Always review that request before acting.
+### Dashboard fields
+
+Dashboard extensions are optional on v1. All timestamps below are Unix seconds.
+
+| Field | Meaning |
+| --- | --- |
+| `computer` | Short hostname, up to 24 characters. Only an authenticated wireless connection can replace a generic USB label. |
+| `limits` | Up to eight rows with `provider`, `window`, whole percentage `used`, reset time `reset` and optional icon key `brand` (`codex`, `claude`, `alibaba`). Unknown values are null. Missing readings can have status `signed_out` or `unavailable`. |
+| `tokens_today` | Sum of `total_tokens` from hourly buckets since local midnight on the bridge. Null when unavailable or scoped to a project. The bridge skips account usage in project mode and otherwise polls quotas independently at most once a minute. |
+| `activity` | The last 15 visible sessions by activity plus older waiting and working sessions. Rows contain `name`, `agent`, `state` and `tokens`. Optional fields include stable session `id`, last activity `at`, display label `model` and a `request` ID from `needs_you`. |
+| `latest` | Time of the newest notification, or zero. A notification's optional `request` points to a visible pending versioned request. Review that request before acting. |
+
+History comes from the SDK's `active=false` query with project filtering on the bridge. Hidden sessions and automated jobs are excluded. Only a live wait or matching pending request counts as waiting. Waiting and working are mutually exclusive. History alone cannot mark a session as working.
+
+Snapshots fit within 64 KiB and 1,024 JSON member and array slots. Under pressure the bridge shortens recent history and notification lists before dropping whole requests or pinned sessions.
+
+### Session cache measurements
+
+Cache reads refresh separately from the main feed and only query visible session IDs. Each `activity` row can include the following measurements.
+
+- `tokens` covers the session lifetime. When measured, it equals `input_tokens` plus `output_tokens` from the same SDK cache report. `cached` is the reused subset already counted in input.
+- `cold_after` comes from `latest.may_be_cold_after`. A passed threshold indicates possible eviction.
+- Without a threshold, `last_hit` reports whether the latest request reused input. `cache_at` dates that observation. A miss requires positive input and zero cached reads. Missing or invalid measurements omit the flag. A hit provides no guarantee about the next request.
+
+### Routing and responses
 
 On Freenove a snapshot acknowledgment with `standby: true` keeps a secondary bridge connected without displaying its feed. Replies use the sending connection. User decisions go only to the displayed feed. The device switches when the selected computer supplies a valid snapshot outside review and pending actions. A live USB snapshot feed takes precedence. A USB status check leaves the wireless owner intact.
 
-For a durable request, echo its `version` on `respond` or `answer`. The bridge rejects mismatches and submits the reviewed version to ORC. If ORC rejects an outdated request, refresh the inbox before making a new decision. Live chat requests can omit the version.
+For a durable request, echo its `version` on `respond` or `answer`. The bridge rejects mismatches and submits the reviewed version to ORC. If ORC rejects an outdated request, refresh **Requests** before making a new decision. Live chat requests can omit the version.
 
 Other commands are `answer` with `id` and `choice`, `read` with `id`, and `ping`. The bridge responds with `ack` naming the command and a boolean `ok`. For `respond`, `answer` and `read`, it echoes the optional nonzero 32-bit unsigned `seq` number. Update the bridge before the firmware so each confirmation can be matched to its action. Chat requests use `chat:<runId>:<requestId>`. A device must never act on a display-only item.
 
@@ -33,7 +57,17 @@ The status field `menu_open` is true while Settings covers the underlying `scree
 
 USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `wifi`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. All current profiles report `wireless: true` for Bluetooth. All boards support `wifi` and `audio`. The `audio` flag indicates driver initialization. Only Freenove reports battery measurements. On CYD, `concurrent_radios` is false. `ble_active` indicates the current Bluetooth mode, `wifi_saved` means a network is configured, and a nonempty `ip` indicates station association. Saving credentials over authenticated BLE restarts CYD in Wi-Fi mode. Use the Pairing menu to return to BLE without network access.
 
-Status includes zero-based `active_pc` and `pending_pc` (−1 for none), `saver`, `battery_sleep` and on Freenove `usb_host`. USB also reports `named_pc`, `plans`, optional `usage_pct`, and counts `sessions`, `requests`, `notifications` for the displayed snapshot. USB status also reports the selected usage_brand, tokens_today and session_tokens, formatted daily_label and session_label, focus_state and focus_title_len. USB also reports cached_tokens, cached_label, cache_heading, cache_hint and cache_age for the first session and cache_rows for the number with measurements. These values describe the first session on Home and the current list. No session names or request contents are included. Screen numbers are Home 0, Requests 1, Notifications 2, Confirm 3, Sessions 4, Plans 5 and session details 6. USB status includes session_pages, working and needs_user. The sessions field in USB status counts displayed rows, including history. The sessions.total field in a snapshot retains the live count.
+`active_pc` and `pending_pc` are zero-based computer slots (−1 for none). Status includes `saver`, `battery_sleep` and, on Freenove, `usb_host`. Screen numbers are Home 0, Requests 1, Notifications 2, Confirm 3, Sessions 4, Plans 5 and session details 6.
+
+USB status exposes these additional fields without session names or request contents.
+
+| Scope | Fields |
+| --- | --- |
+| Computer and plan | `named_pc`, `plans`, `usage_brand`, optional `usage_pct`, `tokens_today`, `daily_label` |
+| Displayed list | `sessions`, `session_pages`, `working`, `needs_user`, `requests`, `notifications`, `cache_rows` |
+| First session on Home | `focus_state`, `focus_title_len`, `session_tokens`, `session_label`, `cached_tokens`, `cached_label`, `cache_heading`, `cache_hint`, `cache_age` |
+
+USB `sessions` counts displayed rows including history. Snapshot `sessions.total` counts live sessions. `cache_rows` counts rows with measurements.
 
 ### Compact radio frames
 

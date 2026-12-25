@@ -14,6 +14,12 @@ Freenove uses the ES8311, supports both radios together and measures battery vol
 
 Both CYDs start with Bluetooth and switch to Wi-Fi after [network setup](../README.md#connect-over-wi-fi). Switching radios in **ORC → Pairing** restarts the board. USB stays available in either mode. Both CYD builds draw a 16-color screen in four strips and parse USB, Bluetooth and Wi-Fi frames in place. This leaves room for a complete 64 KiB inbox without PSRAM. Tap **ORC** then **Pairing** to [trust a computer over Bluetooth](../README.md#trust-a-computer-over-bluetooth). Use a stylus or steady pressure on its resistive screen.
 
+## Verify the dashboard after an update
+
+1. Check the upload hashes. With the bridge stopped and Home idle, run the `--both` check below. It restores the original orientation. On a CYD, check colors and touch on the panel as well. USB status can confirm driver initialization only.
+2. Start the [USB bridge](../README.md#connect-to-orc). Open **Plans**, select a window, then open **Sessions**. With 15 recent sessions and no extra pinned work, expect three pages of five. A session can show totals before its cache reading arrives.
+3. Change brightness, restart the board and check that the value and selected plan persist after reconnecting. Restore your preferred settings. Use the [offline demo](../README.md#try-a-safe-demo) for practice decisions. Actions on the live bridge reach ORC.
+
 ## Choose the update connection
 
 | Situation | Update path |
@@ -36,9 +42,9 @@ python .agents/skills/buddy-device/scripts/check.py --board cyd --port COM3 --bo
 bun run demo COM3
 ```
 
-The optional check requires pyserial. It verifies the local build and the running profile, rotates from idle Home and restores the layout. Check upload hashes, then test **Inbox** and **Feed** with the offline demo. Stop the demo before running the [USB bridge](../README.md#connect-to-orc).
+The optional check requires pyserial. It verifies the local build and the running profile, rotates from idle Home and restores the layout. Check upload hashes, then test **Requests** and **Notifications** with the offline demo. Stop the demo before running the [USB bridge](../README.md#connect-to-orc).
 
-Tap **ORC ☰** to open [Settings](../README.md#device-settings). Choose **Rotate** or **Invert colors** and tap **Back** when finished. Both preferences survive restarts and firmware updates. If the display is blank or distorted, verify the panel and wiring before changing profiles. Both CYD profiles use the same MCU and a successful upload cannot distinguish them.
+Tap **ORC ☰** to open [Settings](../README.md#device-settings). Choose **Rotate** or **Invert colors** and tap **Back** when finished. Brightness starts at 50% on a fresh install. Rotation, inversion and the selected brightness survive restarts and normal firmware updates. If the display is blank or distorted, verify the panel and wiring before changing profiles. Both CYD profiles use the same MCU and a successful upload cannot distinguish them.
 
 ## Install a Freenove release bundle
 

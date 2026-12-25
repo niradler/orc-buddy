@@ -34,11 +34,26 @@ Connect Buddy by USB and run `bun run buddy --list-ports`. Replace `COM3` with t
 bun run buddy --device COM3
 ```
 
-Tap the usage card on Home to see up to eight subscription windows. **Plans** lists every available percentage plus accounts that are signed out or unavailable. Tap a row to remember it across restarts. If ORC has no quota data, Home shows daily tokens instead. During parallel work Home shows how many sessions are working and how many need you. Waiting sessions come first. After the last worker finishes, Home keeps the last session and its age until the screensaver starts.
+### Read the dashboard
 
-Tap the session row to open **Sessions**. Each page has five rows. Buddy keeps the last 15 by activity and pins waiting and working sessions, including older work. Amber means waiting, green means working, red indicates an error and grey shows recent activity. Tap a session to see its title, agent, model, last activity and usage. **View request** opens the linked decision for review when available. **Session tokens** cover the whole session. **Cached** shows how many of those tokens were reused input, plus their share of the total. When ORC supplies a cache window, green means the window is open and amber means the cache may have gone cold. Otherwise the total stays grey and Buddy shows the latest measured request. A green **Cache hit** means it reused input, an amber **Cache miss** means it reused none. The age belongs to that request. The next request can have a different result. Cached tokens remain part of historical usage even after the window closes. **No data** means ORC has no measurement. Subscription percentages come directly from the provider's quota window.
+| Tap on Home | What opens |
+| --- | --- |
+| Usage card | **Plans** lists up to eight subscription windows, including unavailable or signed-out accounts. Tap a row to save it across restarts. Percentages come from the provider. Home falls back to daily tokens when there is no quota data. |
+| Session row | **Sessions** shows five rows per page. Buddy keeps the 15 most recently active sessions and pins waiting and working sessions, even older ones. Tap a row for the title, agent, model, last activity and token usage. |
+| **Requests** | Review and [answer a pending decision](#answer-a-request). You can also tap **View request** in a linked session. |
+| **Notifications** | Browse up to 50 items, unread first. **Review request** opens a linked pending decision. Other unread items offer **Mark read**. |
 
-**Requests** opens pending decisions. **Notifications** shows unread items first within the latest 50. Tap **Review request** on a linked notification to review and answer the pending request. Other unread notifications offer **Mark read**.
+When several sessions run at once, Home shows how many are working and how many need you. Waiting sessions come first. Amber means waiting, green means working, red indicates an error and grey shows recent activity. When work stops, Home keeps the latest session and its age until the screensaver starts.
+
+### Read cache usage
+
+The **Session tokens** figure counts input and output over the whole session. **Cached** shows how much of that total was reused input. For example, 6,000 cached tokens out of 10,000 total is 60%. Those tokens are already included in the total and stay counted after a cache window closes.
+
+- With a provider cache window, green means the window is open and amber means the cache may have gone cold.
+- Without a window, the total stays grey. A green **Cache hit** or amber **Cache miss** describes the last measured request. The age tells you when it happened. The next request may differ.
+- **No data** means ORC has no measurement.
+
+### Idle screen and sound
 
 After 20 quiet minutes on Home, the bot and rotating ORC mark appear. Work, pending requests, unread or new notifications and taps keep Home awake or bring it back. Without a USB data host, Freenove turns the backlight off after two minutes without touch, even on a charge-only cable. Tap once to wake. The bridge stays connected.
 
@@ -68,7 +83,7 @@ Close the serial monitor before starting the bridge. Run `bun run buddy --simula
 
 ## Try a safe demo
 
-Stop the live bridge. Run `bun run demo COM3`, open **Inbox**, choose **Allow** or **Deny** and hold to confirm. Answer the colour question and watch the terminal record both choices. This demo keeps sample data in memory and never contacts ORC or runs commands. Stop with Ctrl+C and restart to replay.
+Stop the live bridge. Run `bun run demo COM3`, open **Requests**, choose **Allow** or **Deny** and hold to confirm. Answer the colour question and watch the terminal record both choices. This demo keeps sample data in memory and never contacts ORC or runs commands. Stop with Ctrl+C and restart to replay.
 
 For Bluetooth, pair first and run `python radio.py --ble --bridge bun bridge/demo.ts`. Use `bun run demo --check` to test without hardware.
 
