@@ -27,6 +27,8 @@ const pending = BuddySnapshotSchema.parse({
       agent: "Claude",
       state: "Waiting",
       tokens: 8000,
+      cached: 6000,
+      cold_after: Math.floor(Date.now() / 1000) + 120,
     },
     {
       id: "theme",
@@ -37,6 +39,7 @@ const pending = BuddySnapshotSchema.parse({
       agent: "Codex",
       state: "Waiting",
       tokens: 7100,
+      cached: 0,
     },
     {
       id: "build",
@@ -46,6 +49,8 @@ const pending = BuddySnapshotSchema.parse({
       agent: "Codex",
       state: "Working",
       tokens: 27000,
+      cached: 24400,
+      cold_after: Math.floor(Date.now() / 1000) - 60,
     },
     ...Array.from({ length: 12 }, (_, i) => ({
       id: String(i),

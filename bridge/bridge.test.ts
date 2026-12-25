@@ -62,6 +62,7 @@ function fakeApi(state: FakeState) {
     client: {},
     sessions: async () => state.sessions,
     recentSessions: async () => [],
+    sessionCache: async () => null,
     notifications: async () => state.notifications,
     humanRequests: async () => state.humanRequests,
     chatWaiting: async () => state.waiting,
@@ -165,6 +166,7 @@ describe("runBridge", () => {
       waiting: [],
     });
     api.quotas = mock(async () => []);
+    api.sessionCache = mock(async () => null);
     api.recentSessions = async () =>
       [{ id: "foreign", project_id: "p2", agent: "codex" }] as Awaited<
         ReturnType<BuddyApi["sessions"]>
@@ -180,8 +182,45 @@ describe("runBridge", () => {
     expect(bridge.snapshot()?.tokens_today).toBeNull();
     expect(bridge.snapshot()?.activity).toEqual([]);
     expect(api.quotas).not.toHaveBeenCalled();
+    expect(api.sessionCache).not.toHaveBeenCalled();
     expect(bridge.snapshot()?.limits).toBeUndefined();
     await bridge.stop();
+  });
+  test("session cache measurements follow IDs when work reorders", async () => {
+    mockFetch();
+    const transport = fakeTransport();
+    const rows = ["a", "b"].map((id) => ({
+      id,
+      agent: "codex",
+      status: "running",
+      created_at: new Date(NOW).toISOString(),
+      tokens_used: 1,
+    }));
+    const state: FakeState = {
+      sessions: rows,
+      notifications: { notifications: [], unread: 0, has_more: false },
+      humanRequests: [],
+      waiting: [],
+    };
+    const { api } = fakeApi(state);
+    api.sessionCache = async (id) => ({
+      tokens: 200,
+      cached: id === "a" ? 100 : 0,
+      cold_after: 1800000000,
+    });
+    const bridge = await runBridge({ api, transport, debounceMs: 5, keepaliveMs: 20 });
+    try {
+      rows.reverse();
+      await Bun.sleep(65);
+      expect(
+        bridge.snapshot()?.activity?.map((r) => [r.id, r.tokens, r.cached, r.cold_after]),
+      ).toEqual([
+        ["b", 200, 0, 1800000000],
+        ["a", 200, 100, 1800000000],
+      ]);
+    } finally {
+      await bridge.stop();
+    }
   });
   test("a finished session stays visible after the live feed empties", async () => {
     mockFetch();

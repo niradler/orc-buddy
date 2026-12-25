@@ -130,3 +130,26 @@ test("empty usage, incomplete indexing and malformed reports are distinct", asyn
     server.stop(true);
   }
 });
+
+test("session usage never adds cached input twice or invents an expiry", async () => {
+  let report: unknown;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(report) });
+  const api = createBuddyApi({ baseUrl: server.url.origin });
+  try {
+    const totals = { input_tokens: 1000, cached_input_tokens: 900, cache_write_tokens: 20 };
+    report = { totals, output_tokens: 200, latest: { may_be_cold_after: null } };
+    expect(await api.sessionCache("s")).toEqual({ tokens: 1200, cached: 900 });
+    report = { totals, output_tokens: 200, latest: { may_be_cold_after: "2026-01-01T00:00:00Z" } };
+    expect(await api.sessionCache("s")).toEqual({
+      tokens: 1200,
+      cached: 900,
+      cold_after: 1767225600,
+    });
+    report = { totals: { ...totals, cached_input_tokens: 1001 }, output_tokens: 200 };
+    expect(await api.sessionCache("s")).toBeNull();
+    report = { totals: null, output_tokens: null };
+    expect(await api.sessionCache("s")).toBeNull();
+  } finally {
+    server.stop(true);
+  }
+});

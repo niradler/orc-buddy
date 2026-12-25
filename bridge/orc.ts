@@ -118,6 +118,21 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
     headers,
     client,
     sessions: async () => unwrap(await client.sessions.live({ active: true })).sessions,
+    sessionCache: async (id: string) => {
+      const { totals, output_tokens, latest } = unwrap(await client.sessions.cacheUsage(id));
+      if (!totals || output_tokens == null) return null;
+      const { input_tokens: input, cached_input_tokens: cached } = totals;
+      const tokens = input + output_tokens;
+      if (
+        ![input, cached, output_tokens, tokens].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+        cached > input
+      )
+        return null;
+      // Cache reads are already included in the input count. Use a single
+      // accounting source for both numbers, including across compactions.
+      const cold = Math.floor(Date.parse(latest?.may_be_cold_after ?? "") / 1000);
+      return { tokens, cached, ...(cold > 0 ? { cold_after: cold } : {}) };
+    },
     recentSessions: async (projectId?: string | null) => {
       // History is ordered by last activity. The public API has no project filter.
       const recent = unwrap(

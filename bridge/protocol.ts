@@ -69,6 +69,8 @@ export const BuddySnapshotSchema = z
             agent: z.string().max(24),
             state: z.enum(["Waiting", "Working", "Idle", "Error"]),
             tokens: z.number().int().nonnegative().nullable(),
+            cached: z.number().int().nonnegative().optional(),
+            cold_after: z.number().int().positive().optional(),
           })
           .strict(),
       )

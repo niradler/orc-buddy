@@ -115,6 +115,44 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
     });
   }
 
+  type Usage = Awaited<ReturnType<BuddyApi["sessionCache"]>>;
+  const usage = new Map<string, { value: Usage; due: number; active: boolean }>();
+  let loadingUsage = false;
+  function addSessionUsage(snapshot: BuddySnapshot) {
+    const rows = snapshot.activity ?? [];
+    const visible = new Set(rows.map((r) => r.id));
+    for (const id of usage.keys()) if (!visible.has(id)) usage.delete(id);
+    const pending: { id: string; active: boolean }[] = [];
+    for (const row of rows) {
+      if (!row.id) continue;
+      const saved = usage.get(row.id);
+      if (saved?.value) Object.assign(row, saved.value);
+      const active = row.state === "Working" || row.state === "Waiting";
+      if (!saved || saved.due <= Date.now() || active !== saved.active)
+        pending.push({ id: row.id, active });
+    }
+    if (loadingUsage || !pending.length) return;
+    loadingUsage = true;
+    // Read only scoped, visible sessions. Two concurrent reads keep transcript
+    // indexing off the critical path for live approvals and keepalives.
+    async function readUsage() {
+      while (!stopped) {
+        const job = pending.shift();
+        if (!job) return;
+        const value = await api.sessionCache(job.id).catch(() => null);
+        usage.set(job.id, {
+          value,
+          active: job.active,
+          due: Date.now() + (job.active || !value ? 10000 : 300000),
+        });
+      }
+    }
+    void Promise.all([readUsage(), readUsage()]).finally(() => {
+      loadingUsage = false;
+      if (!stopped) scheduleRefresh();
+    });
+  }
+
   function compose(): BuddySnapshot {
     return composeSnapshot({
       now: Date.now(),
@@ -198,6 +236,7 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
       );
 
       const snapshot = compose();
+      addSessionUsage(snapshot);
       fitDeviceSnapshot(snapshot);
       if (!last || !snapshotBodyEqual(last, snapshot) || Date.now() - sentAt >= keepaliveMs - 100) {
         send(snapshot);
