@@ -40,6 +40,7 @@ export type BuddyNeedsYou = z.infer<typeof BuddyNeedsYouSchema>;
 export const QuotaSchema = z
   .object({
     provider: z.string().min(1).max(32),
+    brand: z.enum(["codex", "claude", "alibaba"]).optional(),
     window: z.string().max(32),
     used: z.number().min(0).max(100).nullable(),
     status: z.enum(["available", "signed_out", "unavailable"]).optional(),

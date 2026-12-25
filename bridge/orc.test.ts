@@ -62,11 +62,70 @@ test("usage keeps provider windows and distinguishes signed out from zero", asyn
   try {
     const api = createBuddyApi({ baseUrl: server.url.origin });
     expect(await api.quotas()).toEqual([
-      { provider: "Claude Code", window: "Daily", used: 0, reset: 1767225600 },
-      { provider: "Claude Code", window: "Weekly", used: 51, reset: null },
-      { provider: "alibaba", window: "", used: null, reset: null, status: "signed_out" },
-      { provider: "codex", window: "", used: null, reset: null, status: "unavailable" },
+      { provider: "Claude Code", brand: "claude", window: "Daily", used: 0, reset: 1767225600 },
+      { provider: "Claude Code", brand: "claude", window: "Weekly", used: 51, reset: null },
+      {
+        provider: "alibaba",
+        brand: "alibaba",
+        window: "",
+        used: null,
+        reset: null,
+        status: "signed_out",
+      },
+      {
+        provider: "codex",
+        brand: "codex",
+        window: "",
+        used: null,
+        reset: null,
+        status: "unavailable",
+      },
     ]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("tokens today count hourly consumption across sessions that started yesterday", async () => {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const bucket = (offset: number) => new Date(start.getTime() + offset * 3600000).toISOString();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname !== "/api/usage/report" || url.searchParams.get("granularity") !== "hour")
+        return Response.json({ daily: [] });
+      return Response.json({
+        granularity: "hour",
+        buckets: [
+          { bucket: bucket(-1), total_tokens: 900 },
+          { bucket: bucket(0), total_tokens: 123 },
+          { bucket: bucket(1), total_tokens: 200 },
+          { bucket: bucket(26), total_tokens: 800 },
+        ],
+      });
+    },
+  });
+  try {
+    expect(await createBuddyApi({ baseUrl: server.url.origin }).tokensToday()).toBe(323);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("empty usage, incomplete indexing and malformed reports are distinct", async () => {
+  let report: unknown;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(report) });
+  const api = createBuddyApi({ baseUrl: server.url.origin });
+  try {
+    report = { granularity: "hour", buckets: [] };
+    expect(await api.tokensToday()).toBe(0);
+    report = { granularity: "hour", buckets: [], coverage: { unindexed_sessions: 1 } };
+    expect(await api.tokensToday()).toBeNull();
+    report = { granularity: "hour", buckets: [{ bucket: "bad date", total_tokens: 56 }] };
+    expect(await api.tokensToday()).toBeNull();
   } finally {
     server.stop(true);
   }

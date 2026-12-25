@@ -139,6 +139,7 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
         if (!windows.length)
           rows.push({
             provider,
+            brand: account.provider,
             window: "",
             used: null,
             reset: null,
@@ -148,6 +149,7 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
           const reset = Date.parse(w.resets_at ?? "");
           rows.push({
             provider,
+            brand: account.provider,
             window: w.label.slice(0, 32),
             used: Math.max(0, Math.min(100, Math.round(w.used_percent))),
             reset: Number.isFinite(reset) && reset > 0 ? Math.floor(reset / 1000) : null,
@@ -157,10 +159,25 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
       return rows.sort((a, b) => Number(a.used == null) - Number(b.used == null)).slice(0, 8);
     },
     tokensToday: async (): Promise<number | null> => {
-      const history = unwrap(await client.usage.history("7"));
-      const today = new Date();
-      const local = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
-      return history.daily.find((day) => day.date === local)?.tokens ?? null;
+      // History groups by session date. Hourly usage records when the work
+      // actually happened, including sessions kept open across midnight.
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(start);
+      end.setDate(end.getDate() + 1);
+      const days = Date.now() - start.getTime() >= 86_400_000 ? "7" : "1";
+      const report = unwrap(await client.usage.report({ days, granularity: "hour" }));
+      if (report.granularity !== "hour" || !Array.isArray(report.buckets)) return null;
+      let total = 0;
+      for (const { bucket, total_tokens: tokens } of report.buckets) {
+        const hour = Date.parse(bucket);
+        if (!Number.isFinite(hour) || !Number.isSafeInteger(tokens) || tokens < 0) return null;
+        if (hour < start.getTime() && hour + 3600000 > start.getTime() && tokens) return null;
+        if (hour >= start.getTime() && hour < end.getTime()) total += tokens;
+      }
+      if (!total && (report.coverage?.unindexed_sessions || report.coverage?.unknown_sessions))
+        return null;
+      return Number.isSafeInteger(total) ? total : null;
     },
     /** Pass the reviewed version so ORC rejects intervening changes. */
     respondHuman: async (
