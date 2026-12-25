@@ -1,8 +1,31 @@
 #include "../src/idle.h"
+#include "../src/recent.h"
 #include "../src/switch.h"
 #include <cassert>
 
+void checkRecentLayout(bool wide) {
+  RecentLayout list{wide};
+  int right = wide ? 310 : 230;
+  int nav = wide ? 189 : 269;
+  assert(list.pages(0) == 1 && list.pages(15) == 3 && list.pages(16) == 4);
+  assert(list.rowAt(20, list.top() - 1, 0, 15) == -1);
+  assert(list.rowAt(20, nav, 0, 15) == -1);
+  for (int i = 0; i < 15; ++i) {
+    int top = list.top() + i % 5 * list.step();
+    int page = i / 5;
+    assert(list.rowAt(10, top, page, 15) == i);
+    assert(list.rowAt(right - 1, top + list.step() - 3, page, 15) == i);
+    assert(list.rowAt(right, top, page, 15) == -1);
+    assert(list.rowAt(9, top, page, 15) == -1);
+    assert(list.rowAt(20, top + list.step() - 2, page, 15) == -1);
+  }
+  assert(list.rowAt(20, list.top(), 3, 16) == 15);
+  assert(list.rowAt(20, list.top() + list.step(), 3, 16) == -1);
+}
+
 int main() {
+  checkRecentLayout(true);
+  checkRecentLayout(false);
   FeedSelection selection;
   assert(selection.accepts(0, -1, false));
   assert(!selection.accepts(1, 0, false));

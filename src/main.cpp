@@ -2,6 +2,7 @@
 #include "idle.h"
 #include "link.h"
 #include "ota.h"
+#include "recent.h"
 #include "sound.h"
 #include "touch.h"
 #include "trust.h"
@@ -33,7 +34,15 @@ DynamicJsonDocument *staging;
 #endif
 int displayedComputer = -1;
 Link active = USB;
-enum Screen { Home, Inbox, Activity, Confirm, Sessions, Providers };
+enum Screen {
+  Home,
+  Inbox,
+  Activity,
+  Confirm,
+  Sessions,
+  Providers,
+  SessionDetail
+};
 Screen page = Home;
 bool menuOpen = false;
 int brightness = board::defaultBrightness;
@@ -41,7 +50,8 @@ bool sleeping = false, saver = false, batterySleep = false;
 IdlePolicy idle;
 uint32_t lastInteraction = 0, unpluggedSince = 0;
 int quotaIndex = 0, sessionIndex = 0, providerStart = 0;
-String savedQuota;
+String savedQuota, selectedSession;
+int recentPage = 0;
 bool inverted = board::defaultInverted;
 enum TrustPage { Closed, List, Pair, Compare, Forget };
 TrustPage trustPage = Closed;
@@ -476,38 +486,68 @@ String agentLabel(JsonObjectConst row) {
   return agent;
 }
 
+String sessionAge(JsonObjectConst row) {
+  const uint32_t at = row["at"] | 0U;
+  if (!at)
+    return "";
+  uint32_t now = ((*state)["t"] | 0U) + (millis() - received) / 1000;
+  const uint32_t elapsed = now > at ? now - at : 0;
+  if (elapsed < 60)
+    return "now";
+  if (elapsed < 3600)
+    return String(elapsed / 60) + "m";
+  if (elapsed < 86400)
+    return String(elapsed / 3600) + "h";
+  return String(elapsed / 86400) + "d";
+}
+
 void focusRow(int top) {
   const int w = layout.width(), y = top + 13;
   auto rows = sessionsList();
   if (!rows.size()) {
-    text("No live sessions", layout.half(), (top + layout.nav()) / 2 - 4, dim,
+    text("No recent sessions", layout.half(), (top + layout.nav()) / 2 - 4, dim,
          bodyFont);
     return;
   }
   auto row = rows[0];
   String status = row["state"] | "Idle";
+  int working = (*state)["sessions"]["working"] | 0;
+  int waitingCount = (*state)["sessions"]["waiting"] | 0;
+  const bool multiple = working + waitingCount > 1;
+  const bool quiet = !working && !waitingCount;
   const uint16_t color = stateColor(status);
   canvas.fillCircle(19, y, 4, color);
-  text(status, 30, y, color, 2, ML_DATUM);
-  const int agentX = 42 + textWidth(status, 2);
-  String tokens = tokenText(row["tokens"]);
-  String usage = tokens.length() ? tokens + " tokens" : "";
-  if (textWidth(usage, 2) > w - agentX - 72)
-    usage = tokens;
-  text(fit(agentLabel(row), w - agentX - 27 - textWidth(usage, 2)), agentX, y,
-       dim, 2, ML_DATUM);
-  text(usage, w - 16, y, white, 2, MR_DATUM);
-  int more = ((*state)["sessions"]["total"] | 0) - 1;
-  String next = more > 0 ? "+" + compact(more) + "  >" : ">";
-  int available = w - 41 - textWidth(next, 2);
+  String heading, right;
+  if (multiple) {
+    String attention =
+        String(waitingCount) + (waitingCount == 1 ? " needs you" : " need you");
+    heading = working ? String(working) + " Working" : attention;
+    right = working && waitingCount ? attention : agentLabel(row);
+  } else if (quiet) {
+    heading = status == "Error" ? "Error" : "Last activity";
+    right = sessionAge(row);
+    if (right.length() && right != "now")
+      right += " ago";
+  } else {
+    heading = status + "  " + agentLabel(row);
+    right = tokenText(row["tokens"]);
+    if (right.length() && layout.wide)
+      right += " tokens";
+  }
+  text(fit(heading, w - 56 - textWidth(right, 2)), 30, y,
+       multiple && working ? mint : color, 2, ML_DATUM);
+  text(right, w - 16, y, multiple && waitingCount ? amber : white, 2, MR_DATUM);
   String name = row["name"] | "Session";
+  if (quiet || (multiple && working && waitingCount))
+    name = agentLabel(row) + " / " + name;
+  const int available = w - 48;
   int font = textWidth(name, bodyFont) <= available ? bodyFont : 2;
   if (!layout.wide && textWidth(name, font) > available) {
     wrap(name, y + 24, 2);
-    text(next, w - 16, y + 61, mint, 2, MR_DATUM);
+    text("Sessions  >", w - 16, y + 63, mint, 2, MR_DATUM);
   } else {
     text(fit(name, available, font), 16, y + 25, white, font, ML_DATUM);
-    text(next, w - 16, y + 25, mint, 2, MR_DATUM);
+    text(">", w - 16, y + 25, mint, 2, MR_DATUM);
   }
 }
 
@@ -577,43 +617,87 @@ void home() {
   button(label, split + 3, nav, w - split - 13,
          (*state)["unread"].as<int>() ? blue : panel);
 }
-void sessionDetails() {
-  const int w = layout.width(), nav = layout.nav(), half = layout.half(),
-            count = sessionsList().size();
-  if (sessionIndex >= count)
-    sessionIndex = 0;
-  const int top = layout.wide ? 39 : 63;
-  String heading = "Session";
-  if (count > 1)
-    heading += "  " + String(sessionIndex + 1) + " / " + String(count);
-  text(heading, half, layout.wide ? 17 : 46, white);
-  box(10, top, w - 20, nav - top - 10, panel);
+void recentSessions() {
+  RecentLayout list{layout.wide};
+  const int count = sessionsList().size(), w = layout.width(),
+            nav = layout.nav();
+  const int pages = list.pages(count);
+  recentPage = min(recentPage, pages - 1);
+  text("Sessions   " + String(recentPage + 1) + " / " + String(pages),
+       layout.half(), layout.wide ? 17 : 46, white);
   if (!count)
-    text("No live sessions", half, (nav + top) / 2, dim, bodyFont);
-  else {
-    auto row = sessionsList()[sessionIndex];
+    text("No recent sessions", layout.half(), nav / 2, dim, bodyFont);
+  for (int i = 0; i < list.perPage; ++i) {
+    int index = recentPage * list.perPage + i;
+    if (index >= count)
+      break;
+    auto row = sessionsList()[index];
+    int top = list.top() + i * list.step(), cy = top + (list.step() - 2) / 2;
     String status = row["state"] | "Idle";
-    text(fit(agentLabel(row), w - 145, bodyFont), 21, top + 18, blue, bodyFont,
-         ML_DATUM);
-    text(status, w - 22, top + 18, stateColor(status), bodyFont, MR_DATUM);
-    wrap(row["name"] | "Session", top + 42, layout.wide ? 3 : 5);
-    String session = tokenText(row["tokens"]);
-    String daily = tokenText((*state)["tokens_today"]);
-    const int left = daily.length() ? (half + 12) / 2 : half;
-    text("Session tokens", left, nav - 46, dim);
-    text(session.length() ? session : String("No data"), left, nav - 25, white,
-         bodyFont);
-    if (daily.length()) {
-      canvas.drawFastVLine(half, nav - 51, 33, divider);
-      text("Tokens today", w - left, nav - 46, dim);
-      text(daily, w - left, nav - 25, mint, bodyFont);
-    }
+    uint16_t color = stateColor(status);
+    String tail = status == "Idle"      ? sessionAge(row)
+                  : status == "Working" ? String("Live")
+                  : status == "Waiting" ? String("Wait")
+                                        : status;
+    box(10, top, w - 20, list.step() - 2, panel, 7);
+    canvas.fillCircle(20, cy, 4, color);
+    const int start = layout.wide ? 98 : 84;
+    text(fit(agentLabel(row), start - 34), 30, cy, color, 2, ML_DATUM);
+    int room = w - 27 - start - textWidth(tail, 2);
+    String name = row["name"] | "Session";
+    int font = textWidth(name, bodyFont) <= room ? bodyFont : 2;
+    text(fit(name, room, font), start, cy, white, font, ML_DATUM);
+    text(tail, w - 17, cy, color, 2, MR_DATUM);
   }
   button("Home", 10, nav, layout.prevX() - 16);
-  if (count > 1) {
+  if (recentPage > 0)
     button("Prev", layout.prevX(), nav, layout.nextX() - layout.prevX() - 6);
+  if (recentPage + 1 < pages)
     button("Next", layout.nextX(), nav, w - layout.nextX() - 10);
+}
+
+int sessionRequest() {
+  const char *id = sessionsList()[sessionIndex]["request"] | "";
+  if (*id)
+    for (int i = 0; i < int(tasks().size()); ++i)
+      if (tasks()[i]["id"] == id)
+        return i;
+  return -1;
+}
+
+void sessionDetails() {
+  const int w = layout.width(), nav = layout.nav(), half = layout.half();
+  const int top = layout.wide ? 37 : 62;
+  text("Session details", half, layout.wide ? 17 : 46, white);
+  auto row = sessionsList()[sessionIndex];
+  String status = row["state"] | "Idle";
+  box(10, top, w - 20, nav - top - 9, panel);
+  text(fit(agentLabel(row), w - 145, bodyFont), 21, top + 17, blue, bodyFont,
+       ML_DATUM);
+  text(status, w - 22, top + 17, stateColor(status), bodyFont, MR_DATUM);
+  wrap(row["name"] | "Session", top + 40, layout.wide ? 2 : 4);
+  String age = sessionAge(row);
+  if (age.length() && age != "now")
+    age += " ago";
+  text(fit(row["model"] | "", w - 54 - textWidth(age, 2)), 21, nav - 70, dim, 2,
+       ML_DATUM);
+  text(age, w - 21, nav - 70, dim, 2, MR_DATUM);
+  String session = tokenText(row["tokens"]);
+  String daily = tokenText((*state)["tokens_today"]);
+  const int left = daily.length() ? (half + 12) / 2 : half;
+  text("Session tokens", left, nav - 46, dim);
+  text(session.length() ? session : String("No data"), left, nav - 25, white,
+       bodyFont);
+  if (daily.length()) {
+    canvas.drawFastVLine(half, nav - 51, 33, divider);
+    text("Tokens today", w - left, nav - 46, dim);
+    text(daily, w - left, nav - 25, mint, bodyFont);
   }
+  button("Sessions", 10, nav, layout.prevX() - 16);
+  if (sessionRequest() >= 0)
+    button("View request", layout.prevX(), nav, w - layout.prevX() - 10, amber);
+  else
+    button("Home", layout.nextX(), nav, w - layout.nextX() - 10);
 }
 int linkedRequest() {
   const char *id = news()[notice]["request"] | "";
@@ -930,6 +1014,8 @@ void drawDashboard() {
     text(muted ? "Muted" : "Sound", layout.width() - 11, 17, muted ? dim : mint,
          2, MR_DATUM);
   if (page == Sessions)
+    recentSessions();
+  else if (page == SessionDetail)
     sessionDetails();
   else if (page == Home)
     home();
@@ -1219,20 +1305,47 @@ void tap(int x, int y, uint32_t duration) {
   }
   if (!connected || waiting || millis() - received > 30000 || toast.length())
     return;
-  if (uncertain && page != Home && onAction &&
+  if (uncertain && (page == Inbox || page == Activity || page == Confirm) &&
+      onAction &&
       (page == Activity ? news()[notice]["id"] : tasks()[item]["id"]) ==
           pendingId) {
     message("Verify in ORC");
     return;
   }
-  if (page == Sessions) {
-    int count = sessionsList().size();
-    if (y >= nav && y < nav + 41) {
-      if (x < layout.prevX() - 5)
+  if (page == Sessions || page == SessionDetail) {
+    RecentLayout list{layout.wide};
+    const int count = sessionsList().size();
+    if (page == Sessions) {
+      int index = list.rowAt(x, y, recentPage, count);
+      if (index >= 0) {
+        sessionIndex = index;
+        selectedSession = sessionsList()[index]["id"] | "";
+        page = SessionDetail;
+        return;
+      }
+    }
+    if (y < nav || y >= nav + 41 || x < 10 || x >= layout.width() - 10)
+      return;
+    if (x < layout.prevX() - 6) {
+      if (page == SessionDetail) {
+        recentPage = sessionIndex / list.perPage;
+        page = Sessions;
+      } else
         page = Home;
-      else if (count > 1)
-        sessionIndex =
-            (sessionIndex + (x >= layout.nextX() ? 1 : count - 1)) % count;
+    } else if (page == Sessions) {
+      if (x >= layout.prevX() && x < layout.nextX() - 6 && recentPage > 0)
+        --recentPage;
+      if (x >= layout.nextX() && recentPage + 1 < list.pages(count))
+        ++recentPage;
+    } else {
+      int linked = sessionRequest();
+      if (linked >= 0 && x >= layout.prevX()) {
+        item = linked;
+        choice = 0;
+        restartReview();
+        page = Inbox;
+      } else if (linked < 0 && x >= layout.nextX())
+        page = Home;
     }
     return;
   }
@@ -1245,7 +1358,7 @@ void tap(int x, int y, uint32_t duration) {
       return;
     }
     if (y >= summaryTop() && y < nav && sessionsList().size()) {
-      sessionIndex = 0;
+      recentPage = 0;
       page = Sessions;
       return;
     }
@@ -1453,6 +1566,10 @@ static void handleMessage(Link link) {
         s["usage_brand"] = providerBrand(quotaIndex);
       }
       s["sessions"] = sessionsList().size();
+      s["session_pages"] =
+          RecentLayout{layout.wide}.pages(sessionsList().size());
+      s["working"] = (*state)["sessions"]["working"];
+      s["needs_user"] = (*state)["sessions"]["waiting"];
       s["tokens_today"] = (*state)["tokens_today"];
       s["daily_label"] = tokenText((*state)["tokens_today"]);
       if (sessionsList().size()) {
@@ -1630,6 +1747,25 @@ template <typename Input> static bool receiveMessage(Input line, Link link) {
       }
     }
     displayedComputer = source;
+  }
+  if (page == Sessions || page == SessionDetail) {
+    // Never reinterpret a touch when a refresh reorders or replaces rows.
+    if (down)
+      startY = -100;
+    if (page == SessionDetail) {
+      int nextIndex = -1;
+      for (int i = 0; i < int(sessionsList().size()); ++i)
+        if (selectedSession.length() &&
+            sessionsList()[i]["id"] == selectedSession) {
+          nextIndex = i;
+          break;
+        }
+      if (nextIndex < 0) {
+        page = Sessions;
+        message("Sessions updated");
+      } else
+        sessionIndex = nextIndex;
+    }
   }
   bool alert = d["mood"] == "attention" && (changed || !wasAlert);
   if (page == Inbox || page == Confirm || page == Activity) {
