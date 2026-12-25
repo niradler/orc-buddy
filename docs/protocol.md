@@ -19,7 +19,36 @@ Each snapshot carries `v`, Unix seconds `t`, `mood`, `sessions`, `needs_you`, `r
 {"cmd":"respond","id":"request-id","version":1,"decision":"deny","seq":42}
 ```
 
-For a durable request, echo its `version` on `respond` or `answer`. The bridge rejects mismatches and submits the reviewed version to ORC. If ORC rejects an outdated request, refresh the inbox before making a new decision. Live chat requests can omit the version.
+### Dashboard fields
+
+Dashboard extensions are optional on v1. All timestamps below are Unix seconds.
+
+| Field | Meaning |
+| --- | --- |
+| `theme` | Optional `dark` or `light` from `GET /api/settings`. The bridge checks in the background about every ten seconds and forwards only this field. A failed read preserves the last successful value. |
+| `computer` | Short hostname, up to 24 characters. Only an authenticated wireless connection can replace a generic USB label. |
+| `limits` | Up to eight rows with `provider`, `window`, whole percentage `used`, reset time `reset` and optional icon key `brand` (`codex`, `claude`, `alibaba`). Unknown values are null. Missing readings can have status `signed_out` or `unavailable`. |
+| `tokens_today` | Sum of `total_tokens` from hourly buckets since local midnight on the bridge. Null when unavailable or scoped to a project. The bridge skips account usage in project mode and otherwise polls quotas independently at most once a minute. |
+| `activity` | The last 15 visible sessions by activity plus older waiting and working sessions. Rows contain `name`, `agent`, `state` and `tokens`. Optional fields include stable session `id`, last activity `at`, display label `model` and a `request` ID from `needs_you`. |
+| `latest` | Time of the newest notification, or zero. A notification's optional `request` points to a visible pending versioned request. Review that request before acting. |
+
+History comes from the SDK's `active=false` query with project filtering on the bridge. Hidden sessions and automated jobs are excluded. Only a live wait or matching pending request counts as waiting. Waiting and working are mutually exclusive. History alone cannot mark a session as working.
+
+Snapshots fit within 64 KiB and 1,024 JSON member and array slots. Under pressure the bridge shortens recent history and notification lists before dropping whole requests or pinned sessions.
+
+### Session cache measurements
+
+Cache reads refresh separately from the main feed and only query visible session IDs. Each `activity` row can include the following measurements.
+
+- `tokens` covers the session lifetime. When measured, it equals `input_tokens` plus `output_tokens` from the same SDK cache report. `cached` is the reused subset already counted in input.
+- `cold_after` comes from `latest.may_be_cold_after`. A passed threshold indicates possible eviction.
+- Without a threshold, `last_hit` reports whether the latest request reused input. `cache_at` dates that observation. A miss requires positive input and zero cached reads. Missing or invalid measurements omit the flag. A hit provides no guarantee about the next request.
+
+### Routing and responses
+
+On Freenove a snapshot acknowledgment with `standby: true` keeps a secondary bridge connected without displaying its feed. Replies use the sending connection. User decisions go only to the displayed feed. The device switches when the selected computer supplies a valid snapshot outside review and pending actions. A live USB snapshot feed takes precedence. A USB status check leaves the wireless owner intact.
+
+For a durable request, echo its `version` on `respond` or `answer`. The bridge rejects mismatches and submits the reviewed version to ORC. If ORC rejects an outdated request, refresh **Requests** before making a new decision. Live chat requests can omit the version.
 
 Other commands are `answer` with `id` and `choice`, `read` with `id`, and `ping`. The bridge responds with `ack` naming the command and a boolean `ok`. For `respond`, `answer` and `read`, it echoes the optional nonzero 32-bit unsigned `seq` number. Update the bridge before the firmware so each confirmation can be matched to its action. Chat requests use `chat:<runId>:<requestId>`. A device must never act on a display-only item.
 
@@ -29,6 +58,18 @@ The status field `menu_open` is true while Settings covers the underlying `scree
 
 USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `wifi`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. All current profiles report `wireless: true` for Bluetooth. All boards support `wifi` and `audio`. The `audio` flag indicates driver initialization. Only Freenove reports battery measurements. On CYD, `concurrent_radios` is false. `ble_active` indicates the current Bluetooth mode, `wifi_saved` means a network is configured, and a nonempty `ip` indicates station association. Saving credentials over authenticated BLE restarts CYD in Wi-Fi mode. Use the Pairing menu to return to BLE without network access.
 
+`active_pc` and `pending_pc` are zero-based computer slots (−1 for none). Status includes `saver`, `battery_sleep` and, on Freenove, `usb_host`. Screen numbers are Home 0, Requests 1, Notifications 2, Confirm 3, Sessions 4, Plans 5 and session details 6.
+
+USB status exposes these additional fields without session names or request contents.
+
+| Scope | Fields |
+| --- | --- |
+| Computer and plan | `named_pc`, `plans`, `usage_brand`, optional `usage_pct`, `tokens_today`, `daily_label` |
+| Displayed list | `sessions`, `session_pages`, `working`, `needs_user`, `requests`, `notifications`, `cache_rows` |
+| First session on Home | `focus_state`, `focus_title_len`, `session_tokens`, `session_label`, `cached_tokens`, `cached_label`, `cache_heading`, `cache_hint`, `cache_age` |
+
+USB `sessions` counts displayed rows including history. Snapshot `sessions.total` counts live sessions. `cache_rows` counts rows with measurements.
+
 ### Compact radio frames
 
 Read the authenticated status before sending snapshots. When `ble_chunk` is absent, send one encrypted JSON frame as usual. A CYD reports `ble_chunk: 1024`. Send JSON of up to 1024 bytes unchanged. For larger frames, split the UTF-8 bytes into pieces of up to 1024 bytes. Prefix each piece with one binary byte, `0x01` for the first, `0x02` for each middle piece and `0x03` for the final piece. Only the last piece may be short. Encrypt and authenticate each piece individually using successive session sequence numbers. Send all pieces in order before sending another message. Expect one final reply for the complete JSON frame. Consume intermediate BLE messages such as `{"ack":"progress","bytes":8192}` inside the adapter.
@@ -37,7 +78,9 @@ The device discards incomplete transfers after five seconds without a piece, on 
 
 ### Display controls
 
-Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The existing `brightness` control accepts an integer from 1 to 100 for the current boot. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.
+Status includes `theme` (saved choice), `effective_theme` (rendered palette) and `appearance_open`. Send `{"cmd":"control","field":"theme","value":"follow"}` to follow the active workspace. The board uses Charcoal for dark or missing metadata and Light for light. Only accepted snapshots affect the palette. Standby peers have no effect. Local overrides `charcoal`, `black` and `light` persist across restarts without changing ORC settings. Inversion remains an independent LCD setting.
+
+Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The `brightness` control accepts an integer from 1 to 100 and saves it across restarts. The default is 50. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.
 
 ## Firmware updates
 

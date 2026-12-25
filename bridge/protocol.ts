@@ -37,12 +37,48 @@ export const BuddyNeedsYouSchema = z
   .strict();
 export type BuddyNeedsYou = z.infer<typeof BuddyNeedsYouSchema>;
 
+export const QuotaSchema = z
+  .object({
+    provider: z.string().min(1).max(32),
+    brand: z.enum(["codex", "claude", "alibaba"]).optional(),
+    window: z.string().max(32),
+    used: z.number().min(0).max(100).nullable(),
+    status: z.enum(["available", "signed_out", "unavailable"]).optional(),
+    reset: z.number().int().nonnegative().nullable(),
+  })
+  .strict();
+export type Quota = z.infer<typeof QuotaSchema>;
+
 export const BuddySnapshotSchema = z
   .object({
     v: z.literal(BUDDY_PROTOCOL_VERSION),
     /** Unix seconds. */
     t: z.number().int().nonnegative(),
     mood: BuddyMoodSchema,
+    theme: z.enum(["dark", "light"]).optional(),
+    computer: z.string().min(1).max(24).optional(),
+    limits: z.array(QuotaSchema).max(8).optional(),
+    activity: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(128).optional(),
+            at: z.number().int().nonnegative().optional(),
+            model: z.string().max(64).optional(),
+            request: z.string().max(300).optional(),
+            name: z.string().max(72),
+            agent: z.string().max(24),
+            state: z.enum(["Waiting", "Working", "Idle", "Error"]),
+            tokens: z.number().int().nonnegative().nullable(),
+            cached: z.number().int().nonnegative().optional(),
+            cold_after: z.number().int().positive().optional(),
+            last_hit: z.boolean().optional(),
+            cache_at: z.number().int().positive().optional(),
+          })
+          .strict(),
+      )
+      .optional(),
+    latest: z.number().int().nonnegative().optional(),
     sessions: z
       .object({
         total: z.number().int().nonnegative(),
@@ -58,6 +94,7 @@ export const BuddySnapshotSchema = z
             id: z.string().min(1).max(300),
             line: z.string().max(160),
             unread: z.boolean(),
+            request: z.string().min(1).max(300).optional(),
           })
           .strict(),
       )

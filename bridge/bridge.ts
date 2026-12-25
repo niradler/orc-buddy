@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { hostname } from "node:os";
 import { type BuddyApi, chatAnswerFromChoice, subscribeEvents, watchChatThread } from "./orc.js";
 import {
   BUDDY_KEEPALIVE_MS,
@@ -63,6 +64,7 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
   });
 
   let sessions: Awaited<ReturnType<BuddyApi["sessions"]>> = [];
+  let history: typeof sessions = [];
   let notifications: Awaited<ReturnType<BuddyApi["notifications"]>> = {
     notifications: [],
     unread: 0,
@@ -72,6 +74,16 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
   let humanRequests: HumanRequest[] = [];
   let projects: { id: string; name: string }[] = [];
   let tokensToday: number | null = null;
+  const computer =
+    hostname()
+      .split(".")[0]
+      ?.replace(/[^a-zA-Z0-9 _.-]/g, "")
+      .trim()
+      .slice(0, 24) || "Computer";
+  let limits: NonNullable<BuddySnapshot["limits"]> = [];
+  let quotaDue = 0;
+  let theme: BuddySnapshot["theme"];
+  let themeDue = 0;
   const chatPending = new Map<string, ChatPendingRequest[]>();
   const mirrored = new Set<string>();
   const watchers = new Map<string, AbortController>();
@@ -105,12 +117,51 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
     });
   }
 
+  type Usage = Awaited<ReturnType<BuddyApi["sessionCache"]>>;
+  const usage = new Map<string, { value: Usage; due: number; active: boolean }>();
+  let loadingUsage = false;
+  function addSessionUsage(snapshot: BuddySnapshot) {
+    const rows = snapshot.activity ?? [];
+    const visible = new Set(rows.map((r) => r.id));
+    for (const id of usage.keys()) if (!visible.has(id)) usage.delete(id);
+    const pending: { id: string; active: boolean }[] = [];
+    for (const row of rows) {
+      if (!row.id) continue;
+      const saved = usage.get(row.id);
+      if (saved?.value) Object.assign(row, saved.value);
+      const active = row.state === "Working" || row.state === "Waiting";
+      if (!saved || saved.due <= Date.now() || active !== saved.active)
+        pending.push({ id: row.id, active });
+    }
+    if (loadingUsage || !pending.length) return;
+    loadingUsage = true;
+    // Read only scoped, visible sessions. Two concurrent reads keep transcript
+    // indexing off the critical path for live approvals and keepalives.
+    async function readUsage() {
+      while (!stopped) {
+        const job = pending.shift();
+        if (!job) return;
+        const value = await api.sessionCache(job.id).catch(() => null);
+        usage.set(job.id, {
+          value,
+          active: job.active,
+          due: Date.now() + (job.active || !value ? 10000 : 300000),
+        });
+      }
+    }
+    void Promise.all([readUsage(), readUsage()]).finally(() => {
+      loadingUsage = false;
+      if (!stopped) scheduleRefresh();
+    });
+  }
+
   function compose(): BuddySnapshot {
     return composeSnapshot({
       now: Date.now(),
       sessions: projectId
         ? sessions.filter((session) => session.project_id === projectId)
         : sessions,
+      history: projectId ? history.filter((s) => s.project_id === projectId) : history,
       notifications: notifications.notifications,
       humanRequests: projectId
         ? humanRequests.filter((request) => request.input.project_id === projectId)
@@ -119,6 +170,9 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
       projects,
       unread: notifications.unread,
       tokensToday,
+      computer,
+      theme,
+      limits,
       celebrateUntil,
     });
   }
@@ -131,7 +185,31 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
     }
     refreshing = true;
     try {
-      const [sessionRows, notificationPage, requests, waiting, projectRows, tokens] =
+      // Keep settings off the critical path. A temporary failure leaves the last
+      // good value intact and an older server can still serve the dashboard.
+      if (Date.now() >= themeDue) {
+        themeDue = Date.now() + BUDDY_KEEPALIVE_MS;
+        void api
+          .theme()
+          .then((next) => {
+            if (stopped || theme === next) return;
+            theme = next;
+            scheduleRefresh();
+          })
+          .catch(() => {});
+      }
+      if (!projectId && api.quotas && Date.now() >= quotaDue) {
+        quotaDue = Date.now() + 60000;
+        void api
+          .quotas()
+          .catch(() => [])
+          .then((rows) => {
+            if (stopped) return;
+            limits = rows;
+            scheduleRefresh();
+          });
+      }
+      const [sessionRows, notificationPage, requests, waiting, projectRows, tokens, recentRows] =
         await Promise.all([
           api.sessions(),
           api.notifications(projectId ? { project_id: projectId } : {}),
@@ -139,8 +217,10 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
           api.chatWaiting(),
           api.projects(),
           projectId ? null : api.tokensToday().catch(() => null),
+          api.recentSessions(projectId).catch(() => []),
         ]);
-      sessions = sessionRows;
+      sessions = sessionRows.filter((s) => !s.hidden && !s.automatic);
+      history = recentRows;
       notifications = notificationPage;
       humanRequests = requests;
       projects = projectRows;
@@ -172,11 +252,8 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
       );
 
       const snapshot = compose();
-      while (
-        Buffer.byteLength(encodeLine(snapshot)) > BUDDY_MAX_LINE_BYTES &&
-        snapshot.needs_you.length
-      )
-        snapshot.needs_you.pop();
+      addSessionUsage(snapshot);
+      fitDeviceSnapshot(snapshot);
       if (!last || !snapshotBodyEqual(last, snapshot) || Date.now() - sentAt >= keepaliveMs - 100) {
         send(snapshot);
         sentAt = Date.now();
@@ -382,4 +459,28 @@ export async function runBridge(options: BridgeOptions): Promise<BridgeHandle> {
   await refresh();
   log(`bridge up on ${transport.label} → ${api.baseUrl}`);
   return { stop, snapshot: () => last, done };
+}
+
+// The smallest profile parses in place with 1024 ArduinoJson slots.
+// Keep complete requests and pinned work ahead of optional history.
+function slots(value: unknown): number {
+  if (!value || typeof value !== "object") return 0;
+  let count = 0;
+  for (const child of Object.values(value)) count += 1 + slots(child);
+  return count;
+}
+export function fitDeviceSnapshot(snapshot: BuddySnapshot): void {
+  const rows = snapshot.activity ?? [];
+  const pinned = snapshot.sessions.working + snapshot.sessions.waiting;
+  while (slots(snapshot) > 1024 || Buffer.byteLength(encodeLine(snapshot)) > BUDDY_MAX_LINE_BYTES) {
+    if (rows.length > pinned) rows.pop();
+    else if (snapshot.recent.length) snapshot.recent.pop();
+    else if (snapshot.needs_you.length) snapshot.needs_you.pop();
+    else if (rows.length) rows.pop();
+    else throw new Error("Snapshot exceeds the device limits");
+  }
+  const visible = new Set(snapshot.needs_you.map((r) => r.id));
+  for (const row of [...rows, ...snapshot.recent]) {
+    if (row.request && !visible.has(row.request)) delete row.request;
+  }
 }

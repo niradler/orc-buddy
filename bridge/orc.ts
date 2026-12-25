@@ -1,5 +1,6 @@
 import type { ApiResult } from "@orcai/sdk";
 import { createOrcClient } from "@orcai/sdk";
+import type { Quota } from "./protocol.js";
 import type { ChatPendingRequest } from "./snapshot.js";
 import type { HumanResponse } from "./types.js";
 
@@ -116,7 +117,61 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
     baseUrl,
     headers,
     client,
-    sessions: async () => unwrap(await client.sessions.live()).sessions,
+    // Workspace settings contain unrelated preferences. Expose only the theme.
+    theme: async (): Promise<"light" | "dark" | undefined> => {
+      const res = await fetch(`${baseUrl}/api/settings`, {
+        headers,
+        signal: AbortSignal.timeout(3000),
+        redirect: "error",
+      });
+      if (!res.ok) throw new Error("Workspace settings unavailable");
+      const settings: unknown = await res.json();
+      if (settings && typeof settings === "object" && "theme" in settings) {
+        const { theme } = settings;
+        if (theme === "dark" || theme === "light") return theme;
+      }
+      return undefined;
+    },
+    sessions: async () => unwrap(await client.sessions.live({ active: true })).sessions,
+    sessionCache: async (id: string) => {
+      const { totals, output_tokens, latest } = unwrap(await client.sessions.cacheUsage(id));
+      if (!totals || output_tokens == null) return null;
+      const { input_tokens: input, cached_input_tokens: cached } = totals;
+      const tokens = input + output_tokens;
+      if (
+        ![input, cached, output_tokens, tokens].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+        cached > input
+      )
+        return null;
+      // Cache reads are already included in the input count. Use a single
+      // accounting source for both numbers, including across compactions.
+      const cold = Math.floor(Date.parse(latest?.may_be_cold_after ?? "") / 1000);
+      const measured =
+        latest &&
+        Number.isSafeInteger(latest.input_tokens) &&
+        latest.input_tokens > 0 &&
+        Number.isSafeInteger(latest.cached_input_tokens) &&
+        latest.cached_input_tokens >= 0 &&
+        latest.cached_input_tokens <= latest.input_tokens;
+      const at = Math.floor(Date.parse(latest?.recorded_at ?? "") / 1000);
+      return {
+        tokens,
+        cached,
+        ...(cold > 0 ? { cold_after: cold } : {}),
+        ...(measured
+          ? { last_hit: latest.cached_input_tokens > 0, ...(at > 0 ? { cache_at: at } : {}) }
+          : {}),
+      };
+    },
+    recentSessions: async (projectId?: string | null) => {
+      // History is ordered by last activity. The public API has no project filter.
+      const recent = unwrap(
+        await client.sessions.live({ active: false, limit: projectId ? 500 : 30 }),
+      );
+      return recent.sessions
+        .filter((s) => !s.hidden && !s.automatic && (!projectId || s.project_id === projectId))
+        .slice(0, 15);
+    },
     notifications: async (query: { project_id?: string } = {}) =>
       unwrap(await client.notifications.list({ limit: 50, ...query })),
     humanRequests: async () => unwrap(await client.humanRequests.list()),
@@ -126,11 +181,57 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
       const page = unwrap(await client.projects.list({ limit: 100 }));
       return page.projects.map((project) => ({ id: project.id, name: project.name }));
     },
+    quotas: async (): Promise<Quota[]> => {
+      const { accounts } = unwrap(await client.usage.quotas());
+      const rows: Quota[] = [];
+      for (const account of accounts) {
+        const provider = (account.name?.trim() || account.provider).slice(0, 32);
+        const windows =
+          account.status === "available"
+            ? account.windows.filter((w) => Number.isFinite(w.used_percent))
+            : [];
+        if (!windows.length)
+          rows.push({
+            provider,
+            brand: account.provider,
+            window: "",
+            used: null,
+            reset: null,
+            status: account.status === "signed_out" ? "signed_out" : "unavailable",
+          });
+        for (const w of windows) {
+          const reset = Date.parse(w.resets_at ?? "");
+          rows.push({
+            provider,
+            brand: account.provider,
+            window: w.label.slice(0, 32),
+            used: Math.max(0, Math.min(100, Math.round(w.used_percent))),
+            reset: Number.isFinite(reset) && reset > 0 ? Math.floor(reset / 1000) : null,
+          });
+        }
+      }
+      return rows.sort((a, b) => Number(a.used == null) - Number(b.used == null)).slice(0, 8);
+    },
     tokensToday: async (): Promise<number | null> => {
-      const history = unwrap(await client.usage.history("7"));
-      const today = new Date();
-      const local = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
-      return history.daily.find((day) => day.date === local)?.tokens ?? null;
+      // History groups by session date. Hourly usage records when the work
+      // actually happened, including sessions kept open across midnight.
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(start);
+      end.setDate(end.getDate() + 1);
+      const days = Date.now() - start.getTime() >= 86_400_000 ? "7" : "1";
+      const report = unwrap(await client.usage.report({ days, granularity: "hour" }));
+      if (report.granularity !== "hour" || !Array.isArray(report.buckets)) return null;
+      let total = 0;
+      for (const { bucket, total_tokens: tokens } of report.buckets) {
+        const hour = Date.parse(bucket);
+        if (!Number.isFinite(hour) || !Number.isSafeInteger(tokens) || tokens < 0) return null;
+        if (hour < start.getTime() && hour + 3600000 > start.getTime() && tokens) return null;
+        if (hour >= start.getTime() && hour < end.getTime()) total += tokens;
+      }
+      if (!total && (report.coverage?.unindexed_sessions || report.coverage?.unknown_sessions))
+        return null;
+      return Number.isSafeInteger(total) ? total : null;
     },
     /** Pass the reviewed version so ORC rejects intervening changes. */
     respondHuman: async (

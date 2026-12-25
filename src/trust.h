@@ -7,6 +7,7 @@ constexpr int capacity = 4;
 void begin(Preferences &store);
 const uint8_t *keyAt(int index);
 String nameAt(int index);
+void learnComputerName(int index, const char *name);
 int freeSlot();
 bool forget(int index);
 bool recover(const uint8_t *key);

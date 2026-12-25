@@ -4,13 +4,13 @@ Review [ORC](https://github.com/niradler/orc) notifications and answer requests 
 
 ## Choose your board
 
-All three profiles share the same Home, Inbox, Feed and confirmation screens. Choose the firmware by board and LCD controller. The number of USB sockets is only a clue.
+All three profiles share the same usage, session, notification and request screens. Choose the firmware by board and LCD controller. The number of USB sockets is only a clue.
 
 | Board | PlatformIO environment | Connection | Display defaults |
 | --- | --- | --- | --- |
-| Freenove FNK0104B, ESP32-S3 | `fnk0104b` | USB, Bluetooth or Wi-Fi | 100% brightness, inversion on |
-| 2.8-inch ESP32 CYD, ILI9341 | `cyd` | USB + Bluetooth or Wi-Fi | 60% brightness, inversion on |
-| 2.8-inch ESP32 CYD, ST7789 (often dual USB) | `cyd-st7789` | USB + Bluetooth or Wi-Fi | 60% brightness, inversion off |
+| Freenove FNK0104B, ESP32-S3 | `fnk0104b` | USB, Bluetooth or Wi-Fi | 50% brightness, inversion on |
+| 2.8-inch ESP32 CYD, ILI9341 | `cyd` | USB + Bluetooth or Wi-Fi | 50% brightness, inversion on |
+| 2.8-inch ESP32 CYD, ST7789 (often dual USB) | `cyd-st7789` | USB + Bluetooth or Wi-Fi | 50% brightness, inversion off |
 
 The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch. All boards support USB, Bluetooth, Wi-Fi and the same sound controls. CYD uses one radio at a time. Freenove has capacitive touch, battery readings and concurrent radios. All three profiles support [Bluetooth Low Energy (BLE) pairing](#trust-a-computer-over-bluetooth) and automatic Bluetooth startup on Windows.
 
@@ -34,14 +34,38 @@ Connect Buddy by USB and run `bun run buddy --list-ports`. Replace `COM3` with t
 bun run buddy --device COM3
 ```
 
-The display shows live session counts, active work, daily token usage and alerts. Tap **Inbox** to review an item. Tap **Feed** to review notifications and mark one read. The badge shows the total unread count. Buddy puts unread items first within the latest 50 notifications. Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. Firmware can detect the audio driver but cannot tell if a speaker is attached. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
+### Read the dashboard
+
+| Tap on Home | What opens |
+| --- | --- |
+| Usage card | **Plans** lists up to eight subscription windows, including unavailable or signed-out accounts. Tap a row to save it across restarts. Percentages come from the provider. Home falls back to daily tokens when there is no quota data. |
+| Session row | **Sessions** shows five rows per page. Buddy keeps the 15 most recently active sessions and pins waiting and working sessions, even older ones. Tap a row for the title, agent, model, last activity and token usage. |
+| **Requests** | Review and [answer a pending decision](#answer-a-request). You can also tap **View request** in a linked session. |
+| **Notifications** | Browse up to 50 items, unread first. **Review request** opens a linked pending decision. Other unread items offer **Mark read**. |
+
+When several sessions run at once, Home shows how many are working and how many need you. Waiting sessions come first. Amber means waiting, green means working, red indicates an error and grey shows recent activity. When work stops, Home keeps the latest session and its age until the screensaver starts.
+
+### Read cache usage
+
+The **Session tokens** figure counts input and output over the whole session. **Cached** shows how much of that total was reused input. For example, 6,000 cached tokens out of 10,000 total is 60%. Those tokens are already included in the total and stay counted after a cache window closes.
+
+- With a provider cache window, green means the window is open and amber means the cache may have gone cold.
+- Without a window, the total stays grey. A green **Cache hit** or amber **Cache miss** describes the last measured request. The age tells you when it happened. The next request may differ.
+- **No data** means ORC has no measurement.
+
+### Idle screen and sound
+
+After 20 quiet minutes on Home, the ORC diamond rotates slowly. A disconnected Buddy shows a stationary diamond and waits for the bridge. Work, pending requests, unread or new notifications and taps keep Home awake or bring it back. Without a USB data host, Freenove turns the backlight off after two minutes without touch, even on a charge-only cable. Tap once to wake. The bridge stays connected.
+
+Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. Firmware can detect the audio driver but cannot tell if a speaker is attached. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
 
 ## Device settings
 
-Tap **ORC ☰** in the top left to open **Settings**, even when offline. Tap **Back** to close it. Opening Settings cancels an unfinished confirmation and restarts the request review. If a response is being sent, wait for its result first.
+Tap the **ORC** diamond button in the top left to open **Settings**, even when offline. Tap **Back** to close it. Opening Settings cancels an unfinished confirmation and restarts the request review. If a response is being sent, wait for its result first.
 
+- Tap **Appearance** at the top right of Settings to open the theme picker. **Follow ORC** (the default) follows the active bridge's workspace setting. Dark maps to **Charcoal** and Light maps to **Light**. Choose **Black** for ORC's black background, which the web app stores only in the browser. Selecting **Charcoal**, **Black** or **Light** overrides the bridge until you select **Follow ORC** again. The choice is saved on the board.
 - **Rotate** switches between portrait and landscape. **Invert colors** toggles the panel colors. Buddy remembers both settings after a restart.
-- Use **−** and **+** to adjust **Brightness** for the current session. **Sleep** turns the screen off. Tap the screen to wake it.
+- Use **−** and **+** to adjust **Brightness**. Buddy starts at 50% and remembers your last setting after a restart. **Sleep** turns the screen off. Tap the screen to wake it.
 - **Pairing** opens the trusted computer list. Tap **Add PC** to pair over Bluetooth on any supported board.
 
 ## Build firmware from source
@@ -60,17 +84,17 @@ Close the serial monitor before starting the bridge. Run `bun run buddy --simula
 
 ## Try a safe demo
 
-Stop the live bridge. Run `bun run demo COM3`, open **Inbox**, choose **Allow** or **Deny** and hold to confirm. Answer the colour question and watch the terminal record both choices. This demo keeps sample data in memory and never contacts ORC or runs commands. Stop with Ctrl+C and restart to replay.
+Stop the live bridge. Run `bun run demo COM3`, open **Requests**, choose **Allow** or **Deny** and hold to confirm. Answer the colour question and watch the terminal record both choices. This demo keeps sample data in memory and never contacts ORC or runs commands. Stop with Ctrl+C and restart to replay.
 
 For Bluetooth, pair first and run `python radio.py --ble --bridge bun bridge/demo.ts`. Use `bun run demo --check` to test without hardware.
 
 ## Answer a request
 
-1. Open **Inbox**. Use **Next** and **Prev** to move between requests.
+1. Open **Requests**. Use **Next** and **Prev** to move between requests.
 2. If **Read more** appears, tap through every page. Rotating the screen restarts the review. For a permission, check the action and choose **Allow** or **Deny**. For a single-choice question, use **>** to cycle through options and tap the one you want.
 3. Check the confirmation screen. Hold the action for one second and release. Wait for **Saved in ORC**. **Waiting for ORC** means your response is still pending. If you see **Verify in ORC** or **Check ORC**, check the original request there. Buddy blocks repeat submissions while the item remains on screen.
 
-Text that cannot be shown completely, complex actions, free text, multiple selections and native terminal waits require review in ORC. Secret questions stay off the device. Commands and notifications may still contain sensitive text. Anyone holding a paired Buddy can act on displayed requests. Keep the device and its USB connection trusted. Restrict a bridge with `--project <id>` to avoid showing unrelated work. Account-wide token usage is hidden in this mode.
+Text that cannot be shown completely, complex actions, free text, multiple selections and native terminal waits require review in ORC. Secret questions stay off the device. Commands and notifications may still contain sensitive text. Anyone holding a paired Buddy can act on displayed requests. Keep the device and its USB connection trusted. Restrict a bridge with `--project <id>` to avoid showing unrelated work. Account-wide token usage and subscription limits are hidden in this mode.
 
 ## Wireless pairing
 
@@ -78,12 +102,16 @@ Stop any running bridge first. Keep only the target Buddy powered during Bluetoo
 
 ### Trust a computer over Bluetooth
 
-1. Tap **ORC ☰** → **Pairing** → **Add PC**. You have 90 seconds to start pairing.
+1. Tap **ORC** → **Pairing** → **Add PC**. You have 90 seconds to start pairing.
 2. On the new computer, run `python radio.py --pair-ble --name "Studio laptop"`. Give each computer a distinct name.
 3. Check that the name and all six digits match on both screens. If anything differs or you didn't start pairing, tap **Deny**. If they match, hold **Allow** for one second and release within a minute.
 4. Wait for **Trusted** in the terminal. Run `python radio.py --ble --check` to check the connection, then `python radio.py --ble` to keep the feed live.
 
-Buddy remembers up to four computers. Stop the previous bridge before switching computers. Tap **ORC ☰** → **Pairing**, select a computer and hold **Forget** to revoke access. If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
+Buddy remembers up to four computers. Reconnecting uses the same entry. A legacy **USB computer** entry learns the computer name on its next authenticated wireless feed when the name is unique. Plugging a cable in does not pair a computer.
+
+On Freenove, open **ORC** → **Pairing** to see names and connection status. The active computer is highlighted. Tap a name to switch when its next valid snapshot arrives. Keep using the current feed while the other computer is offline. Tap **Cancel** on the waiting row to stay on the current computer. Tap **…** and hold **Forget** to revoke access. On CYD, stop the previous bridge before switching and tap the name to open **Forget**.
+
+If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
 
 The adapter keeps one device key per user in `~/.orc/buddy.key`. Keep it private. To switch devices, use `--replace` with `--pair-ble`. This replaces the local key after verification. Forget the computer on the previous device separately.
 
@@ -101,7 +129,7 @@ On **CYD**, saving a network restarts Buddy in Wi-Fi mode. Read its IP on Home a
 
 For automatic recovery on a trusted network with Freenove, run `python radio.py --ble --fallback-wifi <device-ip>`. The bridge starts on Bluetooth. After a disconnect or timeout it tries the other link, authenticates again and stays on the working link. It never retries a tap across connections. Check ORC before repeating an interrupted decision. Bluetooth discovery and timeouts can take tens of seconds. Use Wi-Fi directly if Bluetooth is unreliable.
 
-Use one bridge at a time. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
+Use one bridge per trusted computer on Freenove and only one bridge at a time on CYD. The adapter authenticates Buddy before launching `bridge/cli.ts --stdio` with Bun. Pass `--project <id>` to limit visibility. Wireless mode retries automatically. Restart the USB bridge after unplugging. See the [bridge options and protocol](docs/protocol.md).
 
 ### Update firmware over the air
 
@@ -137,7 +165,7 @@ Windows checks every minute and starts the worker if it has stopped. Duplicate s
 
 ### Change device settings
 
-To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--brightness 75` (1–100), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Only Freenove measures battery voltage. Its battery percentage is a voltage-based estimate and may read high on USB power.
+To change settings, stop the bridge first. For example, run `python radio.py --ble --volume 65 --no-mute --chime` to test the speaker. Use `--mute` to silence it. Volume ranges from 0 to 100 and persists across restarts. Buddy always starts muted. Use `--theme follow`, `--theme charcoal`, `--theme black` or `--theme light` to save a theme. Use `--brightness 75` (1–100, saved across restarts), `--orientation landscape` or `--orientation portrait`, and `--sleep` or `--no-sleep` to control the display. A tap wakes the display. Use `--check` to see device status. Only Freenove measures battery voltage. Its battery percentage is a voltage-based estimate and may read high on USB power.
 
 ## Verify a build
 

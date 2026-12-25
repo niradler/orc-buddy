@@ -11,9 +11,64 @@ const pending = BuddySnapshotSchema.parse({
   t: 0,
   mood: "attention",
   sessions: { total: 3, working: 1, waiting: 2 },
-  unread: 0,
+  computer: "Desk",
+  limits: [
+    { provider: "Codex", window: "7-day", used: 54, reset: Math.floor(Date.now() / 1000) + 7200 },
+    { provider: "Claude", window: "Daily", used: 82, reset: null },
+    { provider: "Alibaba", window: "", used: null, reset: null, status: "signed_out" },
+  ],
+  activity: [
+    {
+      id: "tests",
+      request: "demo-tests",
+      model: "Example A",
+      at: Math.floor(Date.now() / 1000),
+      name: "Review test results",
+      agent: "Claude",
+      state: "Waiting",
+      tokens: 8000,
+      cached: 6000,
+      cold_after: Math.floor(Date.now() / 1000) + 120,
+    },
+    {
+      id: "theme",
+      request: "demo-theme",
+      model: "Example B",
+      at: Math.floor(Date.now() / 1000),
+      name: "Theme options",
+      agent: "Codex",
+      state: "Waiting",
+      tokens: 7100,
+      cached: 0,
+    },
+    {
+      id: "build",
+      model: "Example C",
+      at: Math.floor(Date.now() / 1000),
+      name: "Build firmware",
+      agent: "Codex",
+      state: "Working",
+      tokens: 27000,
+      cached: 24400,
+      cold_after: Math.floor(Date.now() / 1000) - 60,
+    },
+    ...Array.from({ length: 12 }, (_, i) => ({
+      id: String(i),
+      agent: "Codex",
+      name: `Review changes ${String(i + 1)}`,
+      state: i === 1 ? "Error" : "Idle",
+      at: Math.floor(Date.now() / 1000) - (i + 1) * 300,
+      tokens: 10000 * i + 500,
+      cached: i * 7000,
+      last_hit: i % 2 === 1,
+      cache_at: Math.floor(Date.now() / 1000) - (i + 1) * 300,
+    })),
+  ],
+  unread: 1,
   tokens_today: 42100,
-  recent: [],
+  recent: [
+    { id: "demo-notice", line: "10:02 Choose a theme", unread: true, request: "demo-theme" },
+  ],
   needs_you: [
     {
       id: "demo-tests",
@@ -25,6 +80,7 @@ const pending = BuddySnapshotSchema.parse({
     },
     {
       id: "demo-theme",
+      version: 1,
       kind: "question",
       project: "Demo",
       title: "Theme",
@@ -56,6 +112,10 @@ function handle(value: unknown) {
   if (!check) void transport.send(encodeLine({ ack: cmd.cmd, seq: cmd.seq, ok }));
   if (ok) {
     pending.needs_you.splice(index, 1);
+    pending.activity = pending.activity?.filter((_row, i) => i !== index) ?? [];
+    pending.sessions.total = pending.needs_you.length + pending.sessions.working;
+    pending.recent = pending.recent.filter((n) => n.request !== cmd.id);
+    pending.unread = pending.recent.length;
     console.error(
       "Demo recorded",
       cmd.cmd === "respond" ? cmd.decision : cmd.cmd === "answer" ? cmd.choice : "",
