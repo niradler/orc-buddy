@@ -61,7 +61,7 @@ bool sleeping = false, saver = false;
 micWake::Level micLevel = micWake::Level::Off;
 #endif
 IdlePolicy idle;
-uint32_t lastInteraction = 0, unpluggedSince = 0;
+uint32_t lastInteraction = 0;
 int quotaIndex = 0, sessionIndex = 0, providerStart = 0;
 String savedQuota, selectedSession;
 int recentPage = 0;
@@ -2074,6 +2074,17 @@ void loop() {
     uncertain = true;
     message("Verify in ORC");
   }
+#ifdef BUDDY_DEEP_SLEEP
+  // A USB data host keeps the dashboard visible. Charge-only cables
+  // cannot be distinguished from a charged battery.
+  idle.observeUsb(now, Serial.isPlugged());
+  if (saver && !idle.canAnimate(now, lastInteraction)) {
+    saver = false;
+    if (down)
+      startY = -100;
+    dirty = true;
+  }
+#endif
   const bool idleScreen =
       !down && !ota::active() && !waiting && trustPage == Closed && !sleeping;
   if (idleScreen && !menuOpen && page == Home &&
@@ -2111,13 +2122,9 @@ void loop() {
     setSleeping(false);
 #endif
 #ifdef BUDDY_DEEP_SLEEP
-  // A data host keeps the saver lit. A charge-only cable is indistinguishable
-  // from a charged cell. Process touches and sound before the hour boundary.
-  const uint32_t checkedAt = millis();
-  if (Serial.isPlugged())
-    unpluggedSince = checkedAt;
-  if (!sleeping && idle.canSleep(checkedAt, lastInteraction, unpluggedSince) &&
-      canPowerDown() && !setSleeping(true)) {
+  // Process touches and sound before the hour boundary.
+  if (!sleeping && idle.canSleep(millis(), lastInteraction) && canPowerDown() &&
+      !setSleeping(true)) {
     setSleeping(false);
     message("Sleep unavailable");
   }

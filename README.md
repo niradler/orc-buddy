@@ -55,9 +55,9 @@ The **Session tokens** figure counts input and output over the whole session. **
 
 ### Idle screen and sound
 
-After 20 quiet minutes on Home, the ORC diamond rotates slowly. Work, pending requests, unread or new notifications and taps keep Home awake or bring it back. The screensaver keeps the display lit and the bridge connected.
+On Freenove, a USB data host keeps the dashboard visible indefinitely. Connecting one dismisses the screensaver. Unplugging starts a fresh idle timer. A charge-only cable counts as unplugged.
 
-On Freenove, the screen stays lit indefinitely with a USB data host. Without one, **60 quiet minutes total** triggers deep sleep. A charge-only cable counts as unplugged. Deep sleep turns off the display, microphone and radios. **Tap the screen or briefly press BOOT** to restart Buddy and let the bridge reconnect. Sound and incoming work cannot wake it from deep sleep.
+Without a USB host, Freenove shows a slowly rotating ORC diamond after **20 quiet minutes** on Home and enters deep sleep after **60 quiet minutes total**. CYD keeps its 20-minute screensaver while connected to the bridge. Work, pending requests, unread or new notifications and taps keep Home awake or bring it back. Deep sleep turns off the display, microphone and radios. **Tap the screen or briefly press BOOT** to restart Buddy and let the bridge reconnect. Sound and incoming work cannot wake it from deep sleep.
 
 Buddy starts muted. On a CYD, connect a speaker to the amplified **P4** output. Firmware can detect the audio driver but cannot tell if a speaker is attached. Tap **Muted** for a short chime and audible alerts, or **Sound** to mute again. A disconnected Buddy clears its live view after 30 seconds without a fresh snapshot.
 

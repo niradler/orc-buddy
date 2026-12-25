@@ -181,21 +181,30 @@ int main() {
   assert(!idle.canAnimate(4200000, 0));
   assert(idle.canAnimate(5395000, 0));
   IdlePolicy power;
-  assert(!power.canSleep(120000, 0, 0));
-  assert(power.canAnimate(1200000, 0) && !power.canSleep(1200000, 0, 0));
-  assert(!power.canSleep(3599999, 0, 0));
-  assert(power.canSleep(3600000, 0, 0));
-  assert(!power.canSleep(3600000, 1, 0));
-  assert(!power.canSleep(3600000, 0, 1));
-  assert(!power.canSleep(7200000, 0, 7200000)); // USB host remains connected.
-  assert(power.canAnimate(7200000, 0));
-  assert(power.canSleep(3600000, UINT32_MAX - 3, UINT32_MAX - 5));
+  assert(!power.canSleep(120000, 0));
+  assert(power.canAnimate(1200000, 0) && !power.canSleep(1200000, 0));
+  assert(!power.canSleep(3599999, 0));
+  assert(power.canSleep(3600000, 0));
+  assert(!power.canSleep(3600000, 1));
   power.observe(3600000, false, 5000, 3200); // Notification 30 minutes ago.
-  assert(power.canAnimate(3600000, 0) && !power.canSleep(3600000, 0, 0));
-  assert(power.canSleep(5400000, 0, 0));
+  assert(power.canAnimate(3600000, 0) && !power.canSleep(3600000, 0));
+  assert(power.canSleep(5400000, 0));
   power.observe(5400000, true, 0, 0);
-  assert(!power.canSleep(9600000, 0, 0));
+  assert(!power.canSleep(9600000, 0));
   power.observe(9600000, false, 0, 0);
-  assert(!power.canSleep(13199999, 0, 0));
-  assert(power.canSleep(13200000, 0, 0));
+  assert(!power.canSleep(13199999, 0));
+  assert(power.canSleep(13200000, 0));
+
+  IdlePolicy usb;
+  assert(usb.canAnimate(1200000, 0));
+  for (uint32_t now : {1200000U, 3600000U, 7200000U}) {
+    usb.observeUsb(now, true);
+    assert(!usb.canAnimate(now, 0) && !usb.canSleep(now, 0));
+  }
+  usb.observeUsb(7200001, false);
+  assert(!usb.canAnimate(8399999, 0) && usb.canAnimate(8400000, 0));
+  assert(!usb.canSleep(10799999, 0) && usb.canSleep(10800000, 0));
+  usb.observeUsb(UINT32_MAX - 5, true);
+  assert(!usb.canAnimate(100, UINT32_MAX - 3));
+  assert(usb.canSleep(3600000, UINT32_MAX - 3));
 }

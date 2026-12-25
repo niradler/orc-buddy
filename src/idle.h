@@ -6,6 +6,10 @@ struct IdlePolicy {
   static constexpr uint32_t sleepMs = 60 * 60 * 1000;
   uint32_t quietSince = 0;
   bool busy = false;
+  void observeUsb(uint32_t now, bool host) {
+    if (host)
+      quietSince = now;
+  }
   void observe(uint32_t now, bool work, uint32_t stamp, uint32_t latest) {
     if (work || busy)
       quietSince = now;
@@ -19,8 +23,7 @@ struct IdlePolicy {
   bool canAnimate(uint32_t now, uint32_t touch) const {
     return !busy && now - quietSince >= quietMs && now - touch >= quietMs;
   }
-  bool canSleep(uint32_t now, uint32_t touch, uint32_t usb) const {
-    return !busy && now - quietSince >= sleepMs && now - touch >= sleepMs &&
-           now - usb >= sleepMs;
+  bool canSleep(uint32_t now, uint32_t touch) const {
+    return !busy && now - quietSince >= sleepMs && now - touch >= sleepMs;
   }
 };
