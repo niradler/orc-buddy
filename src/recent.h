@@ -9,6 +9,16 @@ inline CacheWindow cacheWindow(uint32_t now, uint32_t coldAfter) {
   return now >= coldAfter ? CacheWindow::MayBeCold : CacheWindow::Open;
 }
 
+inline const char *cacheEvent(CacheWindow window, bool measured, bool hit) {
+  if (window == CacheWindow::Open)
+    return "In window";
+  if (window == CacheWindow::MayBeCold)
+    return "May be cold";
+  if (!measured)
+    return "";
+  return hit ? "Cache hit" : "Cache miss";
+}
+
 inline int cachePercent(uint64_t cached, uint64_t total) {
   if (!total || cached > total)
     return -1;

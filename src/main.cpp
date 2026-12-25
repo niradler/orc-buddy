@@ -486,8 +486,7 @@ String agentLabel(JsonObjectConst row) {
   return agent;
 }
 
-String sessionAge(JsonObjectConst row) {
-  const uint32_t at = row["at"] | 0U;
+String ageLabel(uint32_t at) {
   if (!at)
     return "";
   uint32_t now = ((*state)["t"] | 0U) + (millis() - received) / 1000;
@@ -500,6 +499,8 @@ String sessionAge(JsonObjectConst row) {
     return String(elapsed / 3600) + "h";
   return String(elapsed / 86400) + "d";
 }
+
+String sessionAge(JsonObjectConst row) { return ageLabel(row["at"] | 0U); }
 
 void focusRow(int top) {
   const int w = layout.width(), y = top + 13;
@@ -680,19 +681,32 @@ String cacheHeading(JsonObjectConst row) {
   return pct < 0 ? String("Cached") : "Cached " + String(pct) + "%";
 }
 
-const char *cacheHint(CacheWindow window) {
-  if (window == CacheWindow::Open)
-    return "In window";
-  if (window == CacheWindow::MayBeCold)
-    return "May be cold";
-  return layout.wide ? "Expiry unknown" : "Expiry ?";
+const char *cacheHint(JsonObjectConst row) {
+  return cacheEvent(rowWindow(row), row["last_hit"].is<bool>(),
+                    row["last_hit"] | false);
+}
+
+String cacheAge(JsonObjectConst row) {
+  if (rowWindow(row) != CacheWindow::Unknown || !row["last_hit"].is<bool>())
+    return "";
+  String age = ageLabel(row["cache_at"] | 0U);
+  if (!age.length())
+    return "Last req.";
+  return age == "now" ? "Just now" : age + " ago";
 }
 
 void sessionDetails() {
   const int w = layout.width(), nav = layout.nav(), half = layout.half();
   const int top = layout.wide ? 37 : 62;
-  text("Session details", half, layout.wide ? 17 : 46, white);
   auto row = sessionsList()[sessionIndex];
+  String hint = cacheHint(row);
+  String eventAge = cacheAge(row);
+  const bool hasRequest = sessionRequest() >= 0;
+  // A request uses the footer. Keep the latest observation visible above it.
+  String heading = "Session details";
+  if (hasRequest && hint.length())
+    heading = hint + (eventAge.length() ? "  " + eventAge : String(""));
+  text(heading, half, layout.wide ? 17 : 46, white);
   String status = row["state"] | "Idle";
   box(10, top, w - 20, nav - top - 9, panel);
   text(fit(agentLabel(row), w - 145, bodyFont), 21, top + 17, blue, bodyFont,
@@ -720,13 +734,23 @@ void sessionDetails() {
   text(cached.length() ? cached : String("No data"), w - left, nav - 25, color,
        bodyFont);
   button("Sessions", 10, nav, layout.prevX() - 16);
-  if (sessionRequest() >= 0) {
+  if (hasRequest) {
     button("View request", layout.prevX(), nav, w - layout.prevX() - 10, amber);
   } else {
-    if (cached.length()) {
+    if (cached.length() && hint.length()) {
       const int space = layout.nextX() - layout.prevX();
-      text(fit(cacheHint(window), space - 4), layout.prevX() + space / 2 - 3,
-           nav + 20, color);
+      const int cx = layout.prevX() + space / 2 - 3;
+      const uint16_t eventColor = window != CacheWindow::Unknown ? color
+                                  : row["last_hit"].as<bool>()   ? mint
+                                                                 : amber;
+      if (window == CacheWindow::MayBeCold && textWidth(hint, 2) > space) {
+        hint = "May be";
+        eventAge = "cold";
+      }
+      text(fit(hint, space), cx, nav + (eventAge.length() ? 11 : 20),
+           eventColor);
+      if (eventAge.length())
+        text(fit(eventAge, space), cx, nav + 29, dim);
     }
     button("Home", layout.nextX(), nav, w - layout.nextX() - 10);
   }
@@ -1611,7 +1635,8 @@ static void handleMessage(Link link) {
         s["cached_tokens"] = row["cached"];
         s["cached_label"] = tokenText(row["cached"]);
         s["cache_heading"] = cacheHeading(row);
-        s["cache_hint"] = cacheHint(rowWindow(row));
+        s["cache_hint"] = cacheHint(row);
+        s["cache_age"] = cacheAge(row);
         int measured = 0;
         for (auto entry : sessionsList())
           if (entry["cached"].is<uint64_t>())

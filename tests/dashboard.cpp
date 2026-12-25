@@ -2,6 +2,7 @@
 #include "../src/recent.h"
 #include "../src/switch.h"
 #include <cassert>
+#include <cstring>
 
 void checkRecentLayout(bool wide) {
   RecentLayout list{wide};
@@ -24,6 +25,14 @@ void checkRecentLayout(bool wide) {
 }
 
 int main() {
+  assert(
+      !std::strcmp(cacheEvent(CacheWindow::Unknown, true, true), "Cache hit"));
+  assert(!std::strcmp(cacheEvent(CacheWindow::Unknown, true, false),
+                      "Cache miss"));
+  assert(!std::strcmp(cacheEvent(CacheWindow::Unknown, false, false), ""));
+  assert(!std::strcmp(cacheEvent(CacheWindow::MayBeCold, true, true),
+                      "May be cold"));
+  assert(!std::strcmp(cacheEvent(CacheWindow::Open, true, false), "In window"));
   assert(cacheWindow(100, 0) == CacheWindow::Unknown);
   assert(cacheWindow(0, 100) == CacheWindow::Unknown);
   assert(cacheWindow(99, 100) == CacheWindow::Open);
