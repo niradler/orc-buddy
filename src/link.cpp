@@ -446,6 +446,18 @@ bool beginLinks() {
   }
   return true;
 }
+#ifdef BUDDY_DEEP_SLEEP
+void stopLinksForSleep() {
+  if (WiFi.getMode() != WIFI_OFF) {
+    for (auto &client : clients)
+      client.stop();
+    server.end();
+    WiFi.mode(WIFI_OFF);
+  }
+  if (bluetoothActive())
+    NimBLEDevice::deinit();
+}
+#endif
 void reply(Link link, const String &line) {
   if (link == USB) {
     // A full final USB packet can leave the host waiting for the next write.

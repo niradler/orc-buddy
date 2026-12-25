@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import serialization
@@ -25,6 +25,7 @@ from radio import (
     frame_parts,
     install_firmware,
     maintain_link,
+    relay,
 )
 
 
@@ -307,7 +308,31 @@ class SchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(box.ready.is_set())
 
 
-class ControlTests(unittest.TestCase):
+class ControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_deep_sleep_ack_finishes_without_polling_offline_radio(self):
+        args = SimpleNamespace(wifi=None, chime=True, sleep=True)
+        reader, send = AsyncMock(), AsyncMock()
+        reader.readline.side_effect = [
+            b'{"ack":"status"}',
+            b'{"ack":"control","ok":true}',
+            b'{"ack":"control","ok":true,"deep_sleep":true}',
+        ]
+        with (
+            patch("radio.KEY"),
+            patch("radio.connect") as connect,
+            patch("radio.Session") as session,
+            patch("builtins.print") as output,
+        ):
+            connect.return_value.__aenter__.return_value = (b"", reader, send)
+            session.return_value.pack.side_effect = bytes
+            session.return_value.unpack.side_effect = bytes
+            await relay(args)
+            self.assertTrue(json.loads(output.call_args.args[0])["deep_sleep"])
+        self.assertEqual(
+            [json.loads(call.args[0]).get("field") for call in send.await_args_list],
+            [None, "chime", "sleep"],
+        )
+
     def test_false_and_zero_are_not_omitted(self):
         self.assertEqual(
             controls(SimpleNamespace(volume=0, sleep=False, mute=False)),

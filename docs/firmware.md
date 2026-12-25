@@ -20,6 +20,8 @@ Both CYDs start with Bluetooth and switch to Wi-Fi after [network setup](../READ
 2. Start the [USB bridge](../README.md#connect-to-orc). Open **Plans**, select a window, then open **Sessions**. With 15 recent sessions and no extra pinned work, expect three pages of five. A session can show totals before its cache reading arrives.
 3. Open **ORC → Appearance** and select **Light**, **Black** and **Charcoal**. Check text, provider icons and status colors in both orientations. Select **Follow ORC** to return to the workspace theme. A disconnected board shows a stationary ORC diamond. After 20 quiet minutes on connected Home, the diamond rotates until a tap or new work.
 4. Change brightness, restart the board and check that the value and selected plan persist after reconnecting. Restore your preferred settings. Use the [offline demo](../README.md#try-a-safe-demo) for practice decisions. Actions on the live bridge reach ORC.
+5. On Freenove, check **Mic wake** beside **Rotate** in both orientations. With **Off**, a clap should leave the 20-minute screensaver running. Select **Medium**, restart and confirm the setting. Test a clap after a second of quiet on the screensaver. Compare Low and High at the same distance. Both CYDs should still show a full-width Rotate row.
+6. With a USB data host, check the Freenove screensaver stays lit past an hour. Without a host, verify deep sleep after 60 quiet minutes total. Check current draw, loss of the radio link and no wake on a clap. Tap to wake and confirm a fresh boot, no accidental action and a restored bridge. Repeat with manual **Sleep** and a short BOOT press. Verify a held wake touch does nothing until released.
 
 ## Choose the update connection
 

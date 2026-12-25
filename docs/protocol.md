@@ -80,6 +80,8 @@ The device discards incomplete transfers after five seconds without a piece, on 
 
 Status includes `theme` (saved choice), `effective_theme` (rendered palette) and `appearance_open`. Send `{"cmd":"control","field":"theme","value":"follow"}` to follow the active workspace. The board uses Charcoal for dark or missing metadata and Light for light. Only accepted snapshots affect the palette. Standby peers have no effect. Local overrides `charcoal`, `black` and `light` persist across restarts without changing ORC settings. Inversion remains an independent LCD setting.
 
+Send `{"cmd":"control","field":"sleep","value":true}` last. On Freenove, `{"ack":"control","ok":true,"deep_sleep":true}` means the board accepted deep sleep and will disconnect. Do not poll for status until a tap or BOOT press restarts it. The board rejects sleep if it cannot arm wake or would lose an outstanding action lock. A live status retains `battery_sleep:false` for compatibility. On CYD, the usual control acknowledgment applies and `false` wakes the backlight. Mic wake is a local screensaver setting only.
+
 Send `{"cmd":"control","field":"inverted","value":true}` to enable and save panel inversion, or use `false` to disable it. The `brightness` control accepts an integer from 1 to 100 and saves it across restarts. The default is 50. Controls return `{"ack":"control","ok":true}` on success. Stop any competing serial client first.
 
 ## Firmware updates

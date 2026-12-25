@@ -4,6 +4,7 @@
 #include "link.h"
 #include "ota.h"
 #include "recent.h"
+#include "settings.h"
 #include "sound.h"
 #include "touch.h"
 #include "trust.h"
@@ -12,6 +13,10 @@
 #include <Preferences.h>
 #include <TFT_eSPI.h>
 #include <esp_ota_ops.h>
+#ifdef BUDDY_DEEP_SLEEP
+#include <driver/gpio.h>
+#include <esp_sleep.h>
+#endif
 
 namespace {
 TFT_eSPI lcd;
@@ -51,7 +56,10 @@ Theme themeChoice = Theme::Follow, currentTheme = Theme::Charcoal;
 Theme workspaceTheme = Theme::Charcoal;
 appearance::Palette ui;
 int brightness = board::defaultBrightness;
-bool sleeping = false, saver = false, batterySleep = false;
+bool sleeping = false, saver = false;
+#ifdef BUDDY_ES8311
+micWake::Level micLevel = micWake::Level::Off;
+#endif
 IdlePolicy idle;
 uint32_t lastInteraction = 0, unpluggedSince = 0;
 int quotaIndex = 0, sessionIndex = 0, providerStart = 0;
@@ -86,22 +94,12 @@ struct Layout {
 
 using MenuButton = appearance::Rect;
 
-// Drawing and touch dispatch use the same rectangles after every rotation.
-struct SettingsLayout {
-  MenuButton back, rotate, invert, dimmer, brighter, sleep, pairing, appearance;
-};
 SettingsLayout settingsLayout() {
-  const int w = layout.width(), bottom = layout.nav();
-  const int step = layout.wide ? 45 : 66;
-  const int split = layout.half() - 13;
-  return {{10, 6, 72},
-          {10, bottom - 3 * step, w - 20},
-          {10, bottom - 2 * step, w - 20},
-          {10, bottom - step, 48},
-          {w - 58, bottom - step, 48},
-          {10, bottom, split},
-          {layout.half() + 3, bottom, split},
-          {w - 150, 6, 140}};
+#ifdef BUDDY_ES8311
+  return ::settingsLayout(layout.wide, sound::ready);
+#else
+  return ::settingsLayout(layout.wide, false);
+#endif
 }
 // Map the same roles to CYD palette indices or direct Freenove RGB565 values.
 // TFT_eSPI allocates its 4-bit color map with the sprite. Recolor it in place.
@@ -286,7 +284,12 @@ void screensaver() {
   const int cx = layout.half(), cy = layout.height() / 2;
   const float angle = (frameTime % 18000U) * (2.f * PI / 18000.f);
   mark(cx, cy, 46, angle, ui.foreground);
-  text("Tap to wake", cx, layout.height() - 30, ui.dim);
+  const char *hint = "Tap to wake";
+#ifdef BUDDY_ES8311
+  if (sound::ready && micLevel != micWake::Level::Off)
+    hint = "Tap or clap to wake";
+#endif
+  text(hint, cx, layout.height() - 30, ui.dim);
 }
 JsonArray sessionsList() { return (*state)["activity"].as<JsonArray>(); }
 JsonArray quotas() { return (*state)["limits"].as<JsonArray>(); }
@@ -830,6 +833,7 @@ void trustScreen(TrustPage next) {
 }
 void clearFeed() {
   connected = false;
+  idle.observe(millis(), false, 0, 0);
   saver = false;
   state->clear();
   page = Home;
@@ -1017,7 +1021,20 @@ void drawSettings() {
   };
   action(m.back, "Back");
   action(m.appearance, "Appearance");
-  setting(m.rotate, "Rotate", layout.wide ? "Landscape" : "Portrait");
+  const char *orientation = layout.wide ? "Landscape" : "Portrait";
+#ifdef BUDDY_ES8311
+  if (m.mic.width) {
+    auto compactSetting = [](const MenuButton &b, const char *label,
+                             const char *value) {
+      box(b.x, b.y, b.width, 41, ui.panel);
+      text(label, b.x + b.width / 2, b.y + 11, ui.foreground, bodyFont);
+      text(value, b.x + b.width / 2, b.y + 30, ui.dim);
+    };
+    compactSetting(m.rotate, "Rotate", orientation);
+    compactSetting(m.mic, "Mic wake", micWake::label(micLevel));
+  } else
+#endif
+    setting(m.rotate, "Rotate", orientation);
   setting(m.invert, "Invert colors", inverted ? "On" : "Off");
   action(m.dimmer, "-");
   action(m.brighter, "+");
@@ -1194,8 +1211,40 @@ void rotateDisplay(bool wide) {
 
   dirty = true;
 }
-void setSleeping(bool value) {
-  batterySleep = false;
+#ifdef BUDDY_DEEP_SLEEP
+bool canPowerDown() {
+  // A cold start would lose the in-memory replay guard for pending decisions.
+  if (waiting || down || ota::active() || trustPage != Closed)
+    return false;
+  for (const auto &id : submitted)
+    if (id.length())
+      return false;
+  return true;
+}
+
+void enterDeepSleep() {
+  // Allow a queued radio control acknowledgement to leave before teardown.
+  delay(200);
+  stopLinksForSleep();
+  sound::powerDown();
+  lcd.writecommand(TFT_DISPOFF);
+  lcd.writecommand(ILI9341_SLPIN);
+  ledcDetachPin(TFT_BL);
+  pinMode(TFT_BL, OUTPUT);
+  digitalWrite(TFT_BL, LOW);
+  // Keep touch reset deasserted, the amplifier disabled and the panel dark.
+  gpio_hold_en(gpio_num_t(PIN_TOUCH_RST));
+  gpio_hold_en(gpio_num_t(sound::amplifierPin));
+  gpio_hold_en(gpio_num_t(TFT_BL));
+  gpio_deep_sleep_hold_en();
+  esp_deep_sleep_start();
+}
+#endif
+bool setSleeping(bool value) {
+#ifdef BUDDY_DEEP_SLEEP
+  if (value && (!canPowerDown() || !hasTouch || !touch::armWake()))
+    return false;
+#endif
   saver = false;
   lastInteraction = millis();
   sleeping = value;
@@ -1208,6 +1257,7 @@ void setSleeping(bool value) {
   }
   dirty = true;
   backlight();
+  return true;
 }
 bool setTheme(Theme choice) {
   if (choice == themeChoice)
@@ -1240,6 +1290,16 @@ void settingsTap(int x, int y) {
     choosingTheme = true;
   } else if (m.rotate.contains(x, y)) {
     rotateDisplay(!layout.wide);
+#ifdef BUDDY_ES8311
+  } else if (m.mic.contains(x, y)) {
+    auto next = micWake::next(micLevel);
+    if (displayPrefs.putUChar("micWake", uint8_t(next)))
+      micLevel = next;
+    else {
+      menuOpen = false;
+      message("Save failed");
+    }
+#endif
   } else if (m.invert.contains(x, y)) {
     if (!setInverted(!inverted)) {
       menuOpen = false;
@@ -1252,7 +1312,10 @@ void settingsTap(int x, int y) {
       message("Save failed");
     }
   } else if (m.sleep.contains(x, y)) {
-    setSleeping(true);
+    if (!setSleeping(true)) {
+      menuOpen = false;
+      message("Sleep unavailable");
+    }
   } else if (m.pairing.contains(x, y)) {
     trustScreen(List);
   }
@@ -1283,10 +1346,8 @@ bool control(JsonObjectConst d) {
   }
   if (!strcmp(field, "brightness") && v.is<int>())
     return setBrightness(v.as<int>());
-  if (!strcmp(field, "sleep") && v.is<bool>()) {
-    setSleeping(v.as<bool>());
-    return true;
-  }
+  if (!strcmp(field, "sleep") && v.is<bool>())
+    return setSleeping(v.as<bool>());
   if (!strcmp(field, "inverted") && v.is<bool>())
     return setInverted(v.as<bool>());
   if (!strcmp(field, "orientation") && (v == "landscape" || v == "portrait")) {
@@ -1537,6 +1598,12 @@ static void handleMessage(Link link) {
   }
   if (d["cmd"] == "control") {
     bool ok = trustPage == Closed && control(d);
+#ifdef BUDDY_DEEP_SLEEP
+    if (ok && sleeping) {
+      reply(link, R"({"ack":"control","ok":true,"deep_sleep":true})");
+      return;
+    }
+#endif
     reply(link, ok ? R"({"ack":"control","ok":true})"
                    : R"({"ack":"control","ok":false})");
     return;
@@ -1581,7 +1648,7 @@ static void handleMessage(Link link) {
     s["appearance_open"] = menuOpen && choosingTheme;
     s["sleeping"] = sleeping;
     s["saver"] = saver;
-    s["battery_sleep"] = batterySleep;
+    s["battery_sleep"] = false; // Legacy display-only automatic sleep.
 #ifdef BUDDY_BATTERY
     s["usb_host"] = Serial.isPlugged();
 #endif
@@ -1755,6 +1822,10 @@ static String reviewedItem(JsonObjectConst snapshot) {
 }
 
 template <typename Input> static bool receiveMessage(Input line, Link link) {
+#ifdef BUDDY_DEEP_SLEEP
+  if (sleeping)
+    return false; // Sleep was acknowledged earlier in this poll.
+#endif
   const auto depth = DeserializationOption::NestingLimit(8);
   StaticJsonDocument<64> filter, header;
   filter["v"] = true;
@@ -1892,8 +1963,10 @@ template <typename Input> static bool receiveMessage(Input line, Link link) {
     down = false;
     saver = false;
   }
-  if (alert && sleeping && !batterySleep)
+#ifndef BUDDY_DEEP_SLEEP
+  if (alert && sleeping)
     setSleeping(false);
+#endif
   if (alert && !muted)
     sound::chime();
   reply(link, "{\"ack\":\"snapshot\",\"ok\":true}");
@@ -1908,6 +1981,14 @@ bool receiveBufferedLine(char *line, Link link) {
 }
 
 void setup() {
+#ifdef BUDDY_DEEP_SLEEP
+  gpio_deep_sleep_hold_dis();
+  gpio_hold_dis(gpio_num_t(TFT_BL));
+  gpio_hold_dis(gpio_num_t(PIN_TOUCH_RST));
+  pinMode(sound::amplifierPin, OUTPUT);
+  sound::enableAmplifier(false);
+  gpio_hold_dis(gpio_num_t(sound::amplifierPin));
+#endif
   actionSeq = esp_random();
   Serial.setRxBufferSize(4096);
   Serial.setTxBufferSize(board::serialTxBytes);
@@ -1916,6 +1997,9 @@ void setup() {
   digitalWrite(TFT_BL, LOW);
   lcd.init();
   displayPrefs.begin("buddy-display", false);
+#ifdef BUDDY_ES8311
+  micLevel = micWake::fromSaved(displayPrefs.getUChar("micWake", 0));
+#endif
   int savedBrightness =
       displayPrefs.getUChar("brightness", board::defaultBrightness);
   if (savedBrightness >= 1 && savedBrightness <= 100)
@@ -1983,13 +2067,8 @@ void loop() {
   }
   if ((trustPage == List || trustPage == Forget) && now - trustSince > 90000)
     trustScreen(Closed);
-  if (connected && now - received > 30000) {
-    saver = false;
-    connected = false;
-    page = Home;
-    state->clear();
-    dirty = true;
-  }
+  if (connected && now - received > 30000)
+    clearFeed();
   if (waiting && (now - lastTap > 30000 || !connected)) {
     waiting = false;
     uncertain = true;
@@ -1997,21 +2076,12 @@ void loop() {
   }
   const bool idleScreen =
       !down && !ota::active() && !waiting && trustPage == Closed && !sleeping;
-  if (idleScreen && !menuOpen && page == Home && connected && !saver &&
+  if (idleScreen && !menuOpen && page == Home &&
+      (connected || board::offlineSaver) && !saver &&
       idle.canAnimate(now, lastInteraction)) {
     saver = true;
     dirty = true;
   }
-#ifdef BUDDY_BATTERY
-  // USB host frames are reliable on a data cable. Battery voltage alone
-  // cannot distinguish a wall charger from a charged cell.
-  if (Serial.isPlugged())
-    unpluggedSince = now;
-  if (idleScreen && idle.canSleep(now, lastInteraction, unpluggedSince)) {
-    setSleeping(true);
-    batterySleep = true;
-  }
-#endif
   int16_t x, y;
   if (hasTouch && touch::read(x, y)) {
     layout.map(x, y);
@@ -2034,6 +2104,26 @@ void loop() {
     else if (startY >= 0 && now - pressed >= 25)
       tap(startX, startY, now - pressed);
   }
+#ifdef BUDDY_ES8311
+  const bool listen =
+      saver && !ota::active() && !down && trustPage == Closed && !waiting;
+  if (sound::pollMic(listen ? micLevel : micWake::Level::Off))
+    setSleeping(false);
+#endif
+#ifdef BUDDY_DEEP_SLEEP
+  // A data host keeps the saver lit. A charge-only cable is indistinguishable
+  // from a charged cell. Process touches and sound before the hour boundary.
+  const uint32_t checkedAt = millis();
+  if (Serial.isPlugged())
+    unpluggedSince = checkedAt;
+  if (!sleeping && idle.canSleep(checkedAt, lastInteraction, unpluggedSince) &&
+      canPowerDown() && !setSleeping(true)) {
+    setSleeping(false);
+    message("Sleep unavailable");
+  }
+  if (sleeping)
+    enterDeepSleep();
+#endif
   if (!sleeping &&
       (dirty || now - drawn >= (saver || down || toast.length() ? 75 : 1000)))
     draw();

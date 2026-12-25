@@ -306,7 +306,15 @@ class Outbox:
 
 def controls(args):
     settings = []
-    for field in ("volume", "brightness", "theme", "orientation", "mute", "sleep", "chime"):
+    for field in (
+        "volume",
+        "brightness",
+        "theme",
+        "orientation",
+        "mute",
+        "chime",
+        "sleep",
+    ):
         value = getattr(args, field, None)
         if value is not None:
             settings.append({"cmd": "control", "field": field, "value": value})
@@ -424,6 +432,14 @@ async def relay(args):
             )
             if response.get("ack") != command["cmd"] or response.get("ok") is not True:
                 raise RuntimeError("Buddy rejected " + command.get("field", "network"))
+            if (
+                command.get("field") == "sleep"
+                and command.get("value") is True
+                and response.get("deep_sleep") is True
+            ):
+                # The radio goes offline before a follow-up status can arrive.
+                print(json.dumps(response))
+                return
             if command["cmd"] == "network":
                 if status.get("concurrent_radios") is False:
                     print(
