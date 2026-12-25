@@ -34,7 +34,7 @@ Connect Buddy by USB and run `bun run buddy --list-ports`. Replace `COM3` with t
 bun run buddy --device COM3
 ```
 
-Tap the usage card on Home to see up to eight subscription windows. **Plans** lists every available percentage plus accounts that are signed out or unavailable. Tap a row to remember it across restarts. If ORC has no quota data, Home shows daily tokens instead. Tap the session counts to browse up to ten sessions, with waiting and working sessions first. The rightmost count is today's token total.
+Tap the usage card on Home to see up to eight subscription windows. **Plans** lists every available percentage plus accounts that are signed out or unavailable. Tap a row to remember it across restarts. If ORC has no quota data, Home shows daily tokens instead. Home shows the session that needs attention first, then the most recently active working session. Its title, state, agent and session tokens appear under the subscription. Tap that row to browse up to ten sessions. **Session tokens** cover the whole session. **Tokens today** sums ORC's hourly usage since midnight on the bridge computer, including work from sessions opened yesterday. Missing totals are hidden. Subscription percentages come directly from the provider's quota window.
 
 **Requests** opens pending decisions. **Notifications** shows unread items first within the latest 50. Tap **Review request** on a linked notification to review and answer the pending request. Other unread notifications offer **Mark read**.
 

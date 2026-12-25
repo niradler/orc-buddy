@@ -370,6 +370,52 @@ String quotaStatus(int i) {
     return String(q["used"].as<int>()) + "%";
   return q["status"] == "signed_out" ? "Signed out" : "No data";
 }
+String providerBrand(int index) {
+  auto q = quotas()[index];
+  String brand = q["brand"] | (q["provider"] | "");
+  brand.toLowerCase();
+  if (brand == "claude code")
+    return "claude";
+  return brand;
+}
+
+// Provider marks use the panel as their background. Classic CYD sprites
+// have a fixed palette and cannot blend arbitrary RGB565 values.
+void providerMark(int index, int x, int y) {
+  const String brand = providerBrand(index);
+  if (brand == "codex") {
+    // Codex app cloud and terminal prompt.
+    const uint16_t cloud = board::colorDepth == 4 ? blue : 0x533f;
+    for (int i = 0; i < 6; ++i) {
+      float angle = (i * 60 - 100) * PI / 180;
+      int cx = x + roundf(5 * cosf(angle)), cy = y + roundf(5 * sinf(angle));
+      if (board::colorDepth == 4)
+        canvas.fillCircle(cx, cy, 7, cloud);
+      else
+        canvas.fillSmoothCircle(cx, cy, 7, cloud);
+    }
+    uint16_t prompt = board::colorDepth == 4 ? ink : white;
+    stroke(x - 5, y - 4, x - 3, y, 2, prompt);
+    stroke(x - 3, y, x - 5, y + 4, 2, prompt);
+    box(x, y + 2, 7, 2, prompt, 1);
+  } else if (brand == "claude") {
+    const uint16_t orange = board::colorDepth == 4 ? amber : 0xebcc;
+    for (int i = 0; i < 12; ++i) {
+      float a = (i * 30 + 5) * PI / 180;
+      int r = i % 3 == 0 ? 10 : 12;
+      stroke(x, y, x + roundf(r * cosf(a)), y + roundf(r * sinf(a)), 2, orange);
+    }
+  } else if (brand == "alibaba") {
+    const uint16_t orange = board::colorDepth == 4 ? amber : 0xfb40;
+    box(x - 12, y - 8, 25, 17, orange, 4);
+    box(x - 9, y - 5, 19, 11, panel, 2);
+    canvas.fillRect(x - 4, y - 8, 9, 17, panel);
+    canvas.fillRect(x - 3, y - 1, 7, 3, orange);
+  } else {
+    text(brand.length() ? brand.substring(0, 1) : "?", x, y, dim, bodyFont);
+  }
+}
+
 void providerList() {
   const int count = quotas().size(), w = layout.width(), nav = layout.nav(),
             step = layout.wide ? 49 : 63;
@@ -392,8 +438,11 @@ void providerList() {
       if (filled)
         box(22, cy + 15, filled, 4, mint, min(2, filled / 2));
     }
-    text(fit(quotaName(i), w - 50 - textWidth(status, 2), bodyFont), 21, cy,
-         white, bodyFont, ML_DATUM);
+    providerMark(i, 32, cy);
+    const int room = w - 76 - textWidth(status, 2);
+    const String name = quotaName(i);
+    const int font = textWidth(name, bodyFont) <= room ? bodyFont : 2;
+    text(fit(name, room, font), 51, cy, white, font, ML_DATUM);
     text(status, w - 20, cy, quotas()[i]["used"].is<int>() ? mint : dim, 2,
          MR_DATUM);
   }
@@ -401,6 +450,67 @@ void providerList() {
   if (count > 3)
     button("More  >", layout.half() + 3, nav, layout.half() - 13);
 }
+String tokenText(JsonVariantConst tokens) {
+  if (!tokens.is<uint64_t>())
+    return "";
+  uint64_t value = tokens.as<uint64_t>();
+  if (value >= 1000000000ULL)
+    return String(value / 1000000000.0, 1) + "B";
+  return compact(long(value));
+}
+
+uint16_t stateColor(const String &status) {
+  if (status == "Waiting")
+    return amber;
+  if (status == "Working")
+    return mint;
+  if (status == "Error")
+    return red;
+  return dim;
+}
+
+String agentLabel(JsonObjectConst row) {
+  String agent = row["agent"] | "Agent";
+  if (agent.length())
+    agent.setCharAt(0, toupper((unsigned char)agent[0]));
+  return agent;
+}
+
+void focusRow(int top) {
+  const int w = layout.width(), y = top + 13;
+  auto rows = sessionsList();
+  if (!rows.size()) {
+    text("No live sessions", layout.half(), (top + layout.nav()) / 2 - 4, dim,
+         bodyFont);
+    return;
+  }
+  auto row = rows[0];
+  String status = row["state"] | "Idle";
+  const uint16_t color = stateColor(status);
+  canvas.fillCircle(19, y, 4, color);
+  text(status, 30, y, color, 2, ML_DATUM);
+  const int agentX = 42 + textWidth(status, 2);
+  String tokens = tokenText(row["tokens"]);
+  String usage = tokens.length() ? tokens + " tokens" : "";
+  if (textWidth(usage, 2) > w - agentX - 72)
+    usage = tokens;
+  text(fit(agentLabel(row), w - agentX - 27 - textWidth(usage, 2)), agentX, y,
+       dim, 2, ML_DATUM);
+  text(usage, w - 16, y, white, 2, MR_DATUM);
+  int more = ((*state)["sessions"]["total"] | 0) - 1;
+  String next = more > 0 ? "+" + compact(more) + "  >" : ">";
+  int available = w - 41 - textWidth(next, 2);
+  String name = row["name"] | "Session";
+  int font = textWidth(name, bodyFont) <= available ? bodyFont : 2;
+  if (!layout.wide && textWidth(name, font) > available) {
+    wrap(name, y + 24, 2);
+    text(next, w - 16, y + 61, mint, 2, MR_DATUM);
+  } else {
+    text(fit(name, available, font), 16, y + 25, white, font, ML_DATUM);
+    text(next, w - 16, y + 25, mint, 2, MR_DATUM);
+  }
+}
+
 void home() {
   int w = layout.width(), half = layout.half(), nav = layout.nav(),
       bottom = summaryTop();
@@ -416,16 +526,18 @@ void home() {
   const int top = 37;
   const int by = layout.wide ? 82 : 97;
   box(10, top, w - 20, bottom - top - 4, panel, 12);
-  mark(32, top + 20, 12, 0, mint);
   int count = quotas().size();
   if (quotaIndex >= count)
     quotaIndex = 0;
   if (count) {
     auto q = quotas()[quotaIndex];
+    providerMark(quotaIndex, 32, top + 20);
     int percent = constrain(q["used"].as<int>(), 0, 100);
     String name = quotaName(quotaIndex);
     uint16_t accent = percent >= 95 ? red : percent >= 80 ? amber : mint;
-    text(fit(name, w - 134, bodyFont), 51, top + 20, white, bodyFont, ML_DATUM);
+    int room = q["used"].is<int>() ? w - 130 : w - 72;
+    int font = textWidth(name, bodyFont) <= room ? bodyFont : 2;
+    text(fit(name, room, font), 51, top + 20, white, font, ML_DATUM);
     if (q["used"].is<int>()) {
       text(String(percent) + "%", w - 21, top + 20, accent, 4, MR_DATUM);
       const int track = w - 44;
@@ -441,35 +553,20 @@ void home() {
       text("Plans  >", w - 22, by + 23, mint, 2, MR_DATUM);
     else if (q["used"].is<int>())
       text("used", w - 22, by + 23, dim, 2, MR_DATUM);
-    if (!layout.wide)
-      text("Subscription usage", half, by + 56, dim);
+    if (!layout.wide && q["used"].is<int>())
+      text(String(100 - percent) + "% remaining", half, by + 56, dim);
   } else {
-    text("Today", 52, top + 20, white, bodyFont, ML_DATUM);
-    text((*state)["tokens_today"].isNull()
-             ? String("--")
-             : compact((*state)["tokens_today"] | 0L),
-         w - 22, top + 20, mint, 4, MR_DATUM);
-    text("Tokens   /   No quota data", half, (top + bottom) / 2 + 11, dim);
+    mark(32, top + 20, 12, 0, mint);
+    String daily = tokenText((*state)["tokens_today"]);
+    if (daily.length()) {
+      text("Tokens today", 52, top + 20, white, bodyFont, ML_DATUM);
+      text(daily, half, (top + bottom) / 2 + 13, mint, 4);
+    } else {
+      text("Usage", 52, top + 20, white, bodyFont, ML_DATUM);
+      text("No account data", half, (top + bottom) / 2 + 12, dim);
+    }
   }
-  auto stats = (*state)["sessions"];
-  const int cy = (bottom + nav) / 2 - 3;
-  const String numbers[] = {compact(stats["total"] | 0),
-                            compact(stats["working"] | 0),
-                            (*state)["tokens_today"].isNull()
-                                ? String("--")
-                                : compact((*state)["tokens_today"] | 0L)};
-  const char *labels[] = {"Sessions", "Active",
-                          layout.wide ? "Tokens today" : "Tokens"};
-  for (int i = 0; i < 3; i++) {
-    int x = i == 0 ? w * 17 / 100 : i == 1 ? w * 47 / 100 : w * 80 / 100;
-    if (i)
-      canvas.drawFastVLine(i == 1 ? w * 33 / 100 : w * 61 / 100, cy - 16, 34,
-                           divider);
-    text(numbers[i], x, cy - 8,
-         i == 1 && stats["working"].as<int>() ? blue : white,
-         textWidth(numbers[i], 4) <= w / 3 - 4 ? 4 : bodyFont);
-    text(labels[i], x, cy + 14, dim);
-  }
+  focusRow(bottom);
   const int split = w * 44 / 100;
   button("Requests " + compact(tasks().size()), 10, nav, split - 13,
          tasks().size() ? amber : panel);
@@ -485,26 +582,32 @@ void sessionDetails() {
             count = sessionsList().size();
   if (sessionIndex >= count)
     sessionIndex = 0;
-  const int top = layout.wide ? 39 : 61;
+  const int top = layout.wide ? 39 : 63;
+  String heading = "Session";
+  if (count > 1)
+    heading += "  " + String(sessionIndex + 1) + " / " + String(count);
+  text(heading, half, layout.wide ? 17 : 46, white);
   box(10, top, w - 20, nav - top - 10, panel);
   if (!count)
     text("No live sessions", half, (nav + top) / 2, dim, bodyFont);
   else {
     auto row = sessionsList()[sessionIndex];
     String status = row["state"] | "Idle";
-    text(fit(row["agent"] | "Agent", w - 145, bodyFont), 21, top + 21, blue,
-         bodyFont, ML_DATUM);
-    text(status, w - 22, top + 21,
-         status == "Waiting"   ? amber
-         : status == "Working" ? mint
-                               : dim,
-         bodyFont, MR_DATUM);
-    wrap(row["name"] | "Session", top + 48, layout.wide ? 3 : 5);
-    String value =
-        row["tokens"].isNull() ? String("--") : compact(row["tokens"] | 0L);
-    text(value + " tokens", 20, nav - 31, dim, 2, ML_DATUM);
-    text(String(sessionIndex + 1) + " / " + String(count), w - 20, nav - 31,
-         mint, 2, MR_DATUM);
+    text(fit(agentLabel(row), w - 145, bodyFont), 21, top + 18, blue, bodyFont,
+         ML_DATUM);
+    text(status, w - 22, top + 18, stateColor(status), bodyFont, MR_DATUM);
+    wrap(row["name"] | "Session", top + 42, layout.wide ? 3 : 5);
+    String session = tokenText(row["tokens"]);
+    String daily = tokenText((*state)["tokens_today"]);
+    const int left = daily.length() ? (half + 12) / 2 : half;
+    text("Session tokens", left, nav - 46, dim);
+    text(session.length() ? session : String("No data"), left, nav - 25, white,
+         bodyFont);
+    if (daily.length()) {
+      canvas.drawFastVLine(half, nav - 51, 33, divider);
+      text("Tokens today", w - left, nav - 46, dim);
+      text(daily, w - left, nav - 25, mint, bodyFont);
+    }
   }
   button("Home", 10, nav, layout.prevX() - 16);
   if (count > 1) {
@@ -1141,7 +1244,7 @@ void tap(int x, int y, uint32_t duration) {
       page = Providers;
       return;
     }
-    if (y >= summaryTop() && y < nav) {
+    if (y >= summaryTop() && y < nav && sessionsList().size()) {
       sessionIndex = 0;
       page = Sessions;
       return;
@@ -1345,9 +1448,20 @@ static void handleMessage(Link link) {
       int pc = connectedComputer();
       s["named_pc"] = pc >= 0 && trust::nameAt(pc) != "USB computer";
       s["plans"] = quotas().size();
-      if (quotaIndex < int(quotas().size()))
+      if (quotaIndex < int(quotas().size())) {
         s["usage_pct"] = quotas()[quotaIndex]["used"];
+        s["usage_brand"] = providerBrand(quotaIndex);
+      }
       s["sessions"] = sessionsList().size();
+      s["tokens_today"] = (*state)["tokens_today"];
+      s["daily_label"] = tokenText((*state)["tokens_today"]);
+      if (sessionsList().size()) {
+        auto row = sessionsList()[0];
+        s["session_tokens"] = row["tokens"];
+        s["session_label"] = tokenText(row["tokens"]);
+        s["focus_state"] = row["state"];
+        s["focus_title_len"] = strlen(row["name"] | "");
+      }
       s["requests"] = tasks().size();
       s["notifications"] = news().size();
     }
