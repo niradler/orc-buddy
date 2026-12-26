@@ -78,14 +78,14 @@ export function addStartupCommands(command: Command) {
   for (const operation of ["install", "status", "uninstall"]) {
     const child = command.command(operation).description(
       {
-        install: "Start the wireless bridge now and at sign-in",
+        install: "Start the Buddy bridge now and at sign-in",
         status: "Check startup and last board acknowledgment",
         uninstall: "Stop the bridge and disable sign-in startup",
       }[operation] ?? "",
     );
     if (operation === "install")
       child
-        .option("--wifi <ip>", "Prefer Wi-Fi with Bluetooth fallback")
+        .option("--wifi <ip>", "Use Wi-Fi last with USB enrollment, first otherwise")
         .option("--python <path>", "Python executable with the radio dependencies");
     child.action((opts: Options) => {
       try {
