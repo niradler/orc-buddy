@@ -183,7 +183,7 @@ Buddy does not need to be nearby. The bridge retries connection errors itself an
 
 **Windows** checks every minute and starts the worker if it has stopped. Duplicate starts are ignored.
 
-**macOS** requires the Xcode Command Line Tools (`xcode-select --install`). Install builds a small **ORC Buddy** app in `~/.orc` because macOS grants Bluetooth access to apps, and adds a LaunchAgent that restarts the worker if it stops. macOS asks for Bluetooth access, and for folder access if the checkout is in Documents, Desktop or Downloads. Allow both. To change them later, open **System Settings → Privacy & Security**. While no Buddy is in range, a Bluetooth-only bridge scans for 10 seconds, then waits 20 seconds. Logs are in `~/.orc/logs/buddy.log`.
+**macOS** requires the Xcode Command Line Tools (`xcode-select --install`). Install builds a small **ORC Buddy** app in `~/.orc` because macOS grants Bluetooth access to apps, and adds a LaunchAgent that restarts the worker if it stops. macOS asks for Bluetooth access, and for folder access if the checkout is in Documents, Desktop or Downloads. Allow both. To change them later, open **System Settings → Privacy & Security**. If several Buddies are nearby, the bridge skips the ones that don't answer with this computer's key. While no paired Buddy is in range, a Bluetooth-only bridge scans for 20 seconds, then waits 20 seconds. Logs are in `~/.orc/logs/buddy.log`.
 
 When you run `radio.py` yourself on macOS, Bluetooth access belongs to the terminal app. If Python stops with `Abort trap: 6`, that app cannot request Bluetooth access. Use Terminal instead.
 

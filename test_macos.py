@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import json
@@ -17,7 +18,15 @@ from cryptography.hazmat.primitives.asymmetric import ec
 import releases
 import sign_release
 from background import record
-from radio import BuddyAbsent, maintain_link
+from radio import (
+    HELLO,
+    SERVICE,
+    BuddyAbsent,
+    BuddyUnpaired,
+    connect,
+    maintain_link,
+    relay,
+)
 
 
 class AbsentBuddyTest(unittest.IsolatedAsyncioTestCase):
@@ -43,6 +52,60 @@ class AbsentBuddyTest(unittest.IsolatedAsyncioTestCase):
             with patch("background.STATUS", path):
                 record("retrying", None, error="BuddyAbsent")
             self.assertEqual(json.loads(path.read_text())["error"], "BuddyAbsent")
+
+
+class SeveralBuddiesTest(unittest.IsolatedAsyncioTestCase):
+    async def test_skips_a_buddy_that_ignores_this_computer(self):
+        nearby = ["stranger", "paired"]
+
+        class Client:
+            mtu_size = 255
+
+            def __init__(self, device, **_):
+                self.services = SimpleNamespace(
+                    get_characteristic=lambda _: SimpleNamespace(
+                        properties=["write"], max_write_without_response_size=240
+                    )
+                )
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                pass
+
+            async def start_notify(self, *_):
+                pass
+
+            async def read_gatt_char(self, characteristic, **_):
+                assert characteristic == HELLO
+                return base64.b64encode(bytes(16))
+
+            async def write_gatt_char(self, *_, **__):
+                pass
+
+        async def find(accepts, timeout):
+            advert = SimpleNamespace(service_uuids=[SERVICE])
+            devices = [SimpleNamespace(address=name) for name in nearby]
+            return next((d for d in devices if accepts(d, advert)), None)
+
+        wait_for = asyncio.wait_for
+        args = SimpleNamespace(wifi=None, check=True, unpaired=set())
+        with (
+            patch("radio.KEY", SimpleNamespace(read_bytes=lambda: bytes(32))),
+            patch("radio.BleakClient", Client),
+            patch("radio.BleakScanner.find_device_by_filter", find),
+            patch("radio.asyncio.wait_for", lambda task, _: wait_for(task, 0.01)),
+        ):
+            with self.assertRaises(TimeoutError):
+                await relay(args)
+            self.assertEqual(args.unpaired, {"stranger"})
+            async with connect(args):
+                self.assertEqual(args.device, "paired")
+            nearby.remove("paired")
+            with self.assertRaises(BuddyUnpaired):
+                await relay(args)
+            self.assertEqual(args.unpaired, set())
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Requires the macOS Keychain")

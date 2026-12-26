@@ -51,7 +51,7 @@ def main():
     args.check = False
     args.observe = record
     if sys.platform == "darwin":
-        args.scan_seconds = 10
+        args.scan_seconds = 20
         args.absent_pause = 20
 
         def observe(*event, **detail):

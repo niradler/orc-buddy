@@ -29,6 +29,7 @@ test("status separates online, absent and blocked Bluetooth", () => {
   expect(describeStatus(state, 131)).toContain("Waiting for a fresh board acknowledgment");
   const retry = { ...state, event: "retrying", ms: null };
   expect(describeStatus({ ...retry, error: "BuddyAbsent" }, 105)).toContain("No Buddy in range");
+  expect(describeStatus({ ...retry, error: "BuddyUnpaired" }, 105)).toContain("does not trust");
   expect(describeStatus({ ...retry, error: "BleakBluetoothNotAvailableError" }, 105)).toContain(
     "Privacy & Security",
   );

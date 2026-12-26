@@ -57,6 +57,8 @@ export function describeStatus(state: BoardStatus, now: number): string {
   switch (state.error) {
     case "BuddyAbsent":
       return "No Buddy in range. The bridge keeps looking and connects when one appears.";
+    case "BuddyUnpaired":
+      return "A Buddy is nearby but does not trust this computer. Pair it, or turn on the paired one.";
     case "BleakBluetoothNotAvailableError":
       return "Bluetooth is off or not allowed. Allow ORC Buddy in System Settings, Privacy & Security, Bluetooth.";
     default:
