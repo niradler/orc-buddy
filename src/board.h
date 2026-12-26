@@ -41,13 +41,13 @@ constexpr bool defaultInverted = false;
 #endif
 
 #ifdef BOARD_HAS_PSRAM
-constexpr bool concurrentRadios = true;
+constexpr bool automaticLinks = true;
 constexpr int colorDepth = 16;
 constexpr int displayStrips = 1;
 constexpr int serialTxBytes = 4096;
 constexpr int jsonCapacity = 131072;
 #else
-constexpr bool concurrentRadios = false;
+constexpr bool automaticLinks = false;
 constexpr int colorDepth = 4;
 constexpr int displayStrips = 4;
 constexpr int serialTxBytes = 512;
