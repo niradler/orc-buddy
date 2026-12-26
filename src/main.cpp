@@ -67,7 +67,7 @@ int quotaIndex = 0, sessionIndex = 0, providerStart = 0;
 String savedQuota, selectedSession;
 int recentPage = 0;
 bool inverted = board::defaultInverted;
-enum TrustPage { Closed, List, Pair, Compare, Forget, Manage };
+enum TrustPage { Closed, List, Pair, Compare, Forget, Manage, Connection };
 TrustPage trustPage = Closed;
 int selectedPC = -1;
 uint32_t trustSince = 0;
@@ -536,7 +536,15 @@ void home() {
       int filled = track * percent / 100;
       if (filled)
         box(22, by, filled, 10, accent, min(5, filled / 2));
-      text(resetIn(q["reset"] | 0U), 22, by + 23, ui.dim, 2, ML_DATUM);
+      String daily = tokenText((*state)["tokens_today"]);
+      const bool showDaily = percent == 0 && daily.length();
+      text(showDaily && layout.wide ? daily + " tokens today"
+                                    : resetIn(q["reset"] | 0U),
+           22, by + 23, ui.dim, 2, ML_DATUM);
+      if (!layout.wide)
+        text(showDaily ? daily + " tokens today"
+                       : String(100 - percent) + "% remaining",
+             half, by + 56, ui.dim);
     } else {
       text(quotaStatus(quotaIndex), 22, by + 8, ui.dim, bodyFont, ML_DATUM);
     }
@@ -544,8 +552,6 @@ void home() {
       text("Plans  >", w - 22, by + 23, ui.progress, 2, MR_DATUM);
     else if (q["used"].is<int>())
       text("used", w - 22, by + 23, ui.dim, 2, MR_DATUM);
-    if (!layout.wide && q["used"].is<int>())
-      text(String(100 - percent) + "% remaining", half, by + 56, ui.dim);
   } else {
     mark(32, top + 20, 12, 0, ui.foreground);
     String daily = tokenText((*state)["tokens_today"]);
@@ -842,14 +848,28 @@ void clearFeed() {
 }
 void drawTrust() {
   int half = layout.half(), w = layout.width(), y = layout.nav();
+  if (trustPage == Connection) {
+    const ConnectionLayout m(layout.wide);
+    const char *labels[] = {"Auto",  "USB",        "Bluetooth",
+                            "Wi-Fi", "Disconnect", "Back"};
+    text("Connection", half, 21, ui.foreground, bodyFont);
+    for (int i = 0; i < 6; i++)
+      button(labels[i], m.x(i), m.y(i), m.width(),
+             i == int(connectionMode()) ? ui.progress : ui.panel);
+    return;
+  }
   text(trustPage == List ? "ORC  /  PAIRING" : "ORC", 12, 17, ui.foreground, 2,
        ML_DATUM);
-  if (trustPage == List && !board::concurrentRadios && bluetoothActive() &&
+  if (trustPage == List && !board::automaticLinks && bluetoothActive() &&
       networkSaved()) {
     box(w - 104, 2, 94, 29, ui.progress, 6);
     text("Use Wi-Fi", w - 57, 17, ui.onAccent);
   }
   if (trustPage == List) {
+    if (board::automaticLinks) {
+      box(w - 108, 2, 98, 30, ui.progress, 6);
+      text("Connection", w - 59, 17, ui.onAccent, 2);
+    }
     if (pendingComputer() >= 0)
       text(
           fit("Waiting: " + trust::nameAt(pendingComputer()), w - 20, bodyFont),
@@ -880,9 +900,9 @@ void drawTrust() {
         text("Available", 20, top + step / 2 - 2, ui.dim, bodyFont, ML_DATUM);
     }
     button("Back", 10, y, half - 13);
-    button(!bluetoothActive()      ? "Use BLE"
-           : trust::freeSlot() < 0 ? "Full"
-                                   : "Add PC",
+    button(!bluetoothActive() && !board::automaticLinks ? "Use BLE"
+           : trust::freeSlot() < 0                      ? "Full"
+                                                        : "Add PC",
            half + 3, y, half - 13,
            bluetoothActive() && trust::freeSlot() < 0 ? ui.panel : ui.progress);
     return;
@@ -938,7 +958,23 @@ void drawTrust() {
 }
 void trustTap(int x, int y, uint32_t duration) {
   int half = layout.half(), nav = layout.nav();
-  if (trustPage == List && !board::concurrentRadios && bluetoothActive() &&
+  if (trustPage == Connection) {
+    int i = ConnectionLayout(layout.wide).hit(x, y);
+    if (i < 0)
+      return;
+    if (i != 5 && (waiting || !chooseConnection(LinkMode(i)))) {
+      message(i == 3 && !networkSaved() ? "Set up Wi-Fi first" : "Link busy");
+      return;
+    }
+    trustScreen(List);
+    return;
+  }
+  if (trustPage == List && board::automaticLinks && x >= layout.width() - 108 &&
+      x < layout.width() - 10 && y >= 2 && y < 32) {
+    trustScreen(Connection);
+    return;
+  }
+  if (trustPage == List && !board::automaticLinks && bluetoothActive() &&
       networkSaved() && x >= layout.width() - 104 && x < layout.width() - 10 &&
       y >= 2 && y < 31) {
     if (!switchRadio())
@@ -950,7 +986,7 @@ void trustTap(int x, int y, uint32_t duration) {
     int i = (y - 65) / step;
     if (x >= 10 && x < layout.width() - 10 && (y - 65) % step < step - 4 &&
         trust::keyAt(i)) {
-      if (board::concurrentRadios && x < layout.width() - 51) {
+      if (board::automaticLinks && x < layout.width() - 51) {
         if (!waiting)
           selectComputer(i);
         trustSince = millis();
@@ -987,9 +1023,13 @@ void trustTap(int x, int y, uint32_t duration) {
       trustScreen(Closed);
       choosingTheme = false;
       menuOpen = true;
-    } else if (x >= half + 3 && !bluetoothActive()) {
+    } else if (x >= half + 3 && !bluetoothActive() && !board::automaticLinks) {
       switchRadio();
     } else if (x >= half + 3 && trust::freeSlot() >= 0) {
+      if (board::automaticLinks && !chooseConnection(LinkMode::Bluetooth)) {
+        message("Bluetooth unavailable");
+        return;
+      }
       openPairing();
       clearFeed();
       trustScreen(Pair);
@@ -1710,7 +1750,7 @@ static void handleMessage(Link link) {
     return;
   }
   if (d["cmd"] == "status") {
-    StaticJsonDocument<1792> s;
+    StaticJsonDocument<2304> s;
     s["ack"] = "status";
     if (link == USB && d["probe"].is<uint32_t>())
       s["probe"] = d["probe"].as<uint32_t>();
@@ -1732,8 +1772,11 @@ static void handleMessage(Link link) {
     s["wireless"] = true;
     s["wifi"] = true;
     s["ble_active"] = bluetoothActive();
+    s["wifi_active"] = wifiActive();
+    s["link_mode"] = int(connectionMode());
     s["wifi_saved"] = networkSaved();
-    s["concurrent_radios"] = board::concurrentRadios;
+    s["concurrent_radios"] = false;
+    s["auto_link"] = board::automaticLinks;
 #ifndef BOARD_HAS_PSRAM
     s["ble_chunk"] = bleChunk;
 #endif
@@ -1939,7 +1982,7 @@ template <typename Input> static bool receiveMessage(Input line, Link link) {
   }
   if (ota::active())
     return false;
-  int source = link == USB ? -1 : inboundComputer();
+  int source = link == USB && !board::automaticLinks ? -1 : inboundComputer();
   bool changed = !connected || active != link || displayedComputer != source;
   bool wasAlert = connected && (*state)["mood"] == "attention";
   String oldValue = reviewedItem(state->as<JsonObjectConst>());
@@ -2132,7 +2175,7 @@ void setup() {
 #endif
   if (!linksReady || !displayReady) {
     ota::confirmBoot(false);
-    if (!board::concurrentRadios && !bluetoothActive() && networkSaved())
+    if (!board::automaticLinks && !bluetoothActive() && networkSaved())
       switchRadio();
     lcd.fillScreen(TFT_BLACK);
     lcd.drawString("Insufficient memory", 15, 120, 2);
@@ -2168,7 +2211,8 @@ void loop() {
     trustScreen(Closed);
     message("Pairing ended");
   }
-  if ((trustPage == List || trustPage == Forget || trustPage == Manage) &&
+  if ((trustPage == List || trustPage == Forget || trustPage == Manage ||
+       trustPage == Connection) &&
       now - trustSince > 90000)
     trustScreen(Closed);
   if (connected && now - received > 30000)

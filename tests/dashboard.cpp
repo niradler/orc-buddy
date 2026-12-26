@@ -1,5 +1,6 @@
 #include "../src/appearance.h"
 #include "../src/idle.h"
+#include "../src/link_policy.h"
 #include "../src/mic_wake.h"
 #include "../src/ota_timing.h"
 #include "../src/recent.h"
@@ -124,6 +125,37 @@ void checkAppearance() {
 }
 
 int main() {
+  for (bool wide : {false, true}) {
+    ConnectionLayout m(wide);
+    for (int i = 0; i < 6; ++i) {
+      assert(m.hit(m.x(i), m.y(i)) == i);
+      assert(m.hit(m.x(i) + m.width() - 1, m.y(i) + 40) == i);
+      assert(m.hit(m.x(i) + m.width(), m.y(i)) == -1);
+      assert(m.hit(m.x(i), m.y(i) + 41) == -1);
+      assert(m.y(i) + 41 < (wide ? 240 : 320));
+    }
+  }
+  LinkPolicy links;
+  assert(links.next(0, false, false, true, false) == Radio::Bluetooth);
+  links.started(Radio::Bluetooth, 0);
+  assert(links.next(39999, false, false, true, false) == Radio::Bluetooth);
+  assert(links.next(40000, false, false, true, true) == Radio::Bluetooth);
+  assert(links.next(40000, false, false, true, false) == Radio::Wifi);
+  links.started(Radio::Wifi, 40000);
+  assert(links.next(400000, false, true, true, false) == Radio::Wifi);
+  assert(links.next(500000, false, true, true, false) == Radio::Wifi);
+  assert(links.next(500001, false, false, true, false) == Radio::Bluetooth);
+  assert(links.next(500002, true, true, true, false) == Radio::Off);
+  links.started(Radio::Off, 500002);
+  assert(links.next(500003, false, false, true, false) == Radio::Bluetooth);
+  links.started(Radio::Bluetooth, 0xfffffff0U);
+  assert(links.next(100, false, false, true, false) == Radio::Bluetooth);
+  assert(links.next(50000, false, false, false, false) == Radio::Bluetooth);
+  links.mode = LinkMode::Offline;
+  assert(!links.usbAllowed());
+  assert(links.next(0, false, true, true, false) == Radio::Off);
+  links.mode = LinkMode::Wifi;
+  assert(links.next(0, false, false, true, false) == Radio::Wifi);
   assert(!firmware::newer(firmware::number, 0));
   assert(!firmware::newer(firmware::number + 1, firmware::number + 1));
   assert(!firmware::newer(firmware::number + 1, firmware::number + 2));

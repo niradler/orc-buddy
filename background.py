@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 
 from radio import KEY, maintain_link
+from usb_link import ENROLLMENT
 
 STATUS = KEY.with_name("buddy-status.json")
 
@@ -29,7 +30,7 @@ def record(event, wifi, elapsed=None, error=None):
     state = {
         "pid": os.getpid(),
         "time": time.time(),
-        "link": "Wi-Fi" if wifi else "BLE",
+        "link": "USB" if wifi == "USB" else "Wi-Fi" if wifi else "BLE",
         "event": event,
         "ms": elapsed,
     }
@@ -110,6 +111,9 @@ def main():
     args = parser.parse_args()
     args.wifi = str(args.wifi) if args.wifi else None
     args.fallback_wifi = args.wifi
+    args.auto_usb = ENROLLMENT.is_file()
+    if args.auto_usb:
+        args.wifi = None
     args.check = False
     args.observe = record
     if sys.platform == "darwin":
@@ -125,7 +129,8 @@ def main():
     args.bridge = [args.bun, "--no-env-file", str(cli)]
     if sys.platform == "win32":
         while supervise_once(args):
-            # A fresh copy starts on the configured Wi-Fi address, or retries BLE.
+            # A blocked scanner must not starve the Wi-Fi fallback.
+            args.wifi = args.fallback_wifi
             time.sleep(4)
     else:
         asyncio.run(maintain_link(args))

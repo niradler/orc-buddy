@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from releases import latest, release_number, validate_image
+from usb_link import ENROLLMENT, open_usb, port_id, registered_port
 
 SERVICE = "7857e861-08df-4c18-a9c6-77db6b951501"
 CHANNEL = "7857e861-08df-4c18-a9c6-77db6b951502"
@@ -204,6 +205,10 @@ class BuddyUnpaired(BuddyAbsent):
 
 @contextlib.asynccontextmanager
 async def connect(args):
+    if getattr(args, "usb", None):
+        async with open_usb(args.usb) as transport:
+            yield transport
+        return
     if args.wifi:
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(args.wifi, 7718, limit=90000), 10
@@ -425,6 +430,15 @@ class UpdateReady(Exception):
     """Yield the authenticated stream after the final snapshot acknowledgment."""
 
 
+class UsbAttached(ConnectionError):
+    pass
+
+
+class LinkRequested(ConnectionError):
+    def __init__(self, mode):
+        self.mode = mode
+
+
 class ReleaseMonitor:
     def __init__(self):
         self.next_check = 0
@@ -482,26 +496,52 @@ class ReleaseMonitor:
         self.pending = (board, number, slot, image[176:184].hex())
 
 
+@contextlib.asynccontextmanager
+async def authenticated_link(args, key):
+    usb = getattr(args, "usb", None)
+    # A native USB port can open before its first complete response arrives.
+    # Retry only the initial status read, with a new port and challenge.
+    for attempt in range(2):
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                challenge, reader, send = await stack.enter_async_context(connect(args))
+                session = Session(key, challenge)
+                await send(session.pack(b'{"cmd":"status"}'))
+                try:
+                    line = await asyncio.wait_for(reader.readline(), 3 if usb else 8)
+                except TimeoutError:
+                    if not args.wifi and not usb and hasattr(args, "unpaired"):
+                        args.unpaired.add(args.device)
+                    raise
+            except TimeoutError:
+                if not usb or attempt:
+                    raise
+                continue
+            yield session, reader, send, json.loads(session.unpack(line))
+            return
+
+
 async def relay(args):
     key = KEY.read_bytes()
-    async with connect(args) as (challenge, reader, send):
-        session = Session(key, challenge)
-        await send(session.pack(b'{"cmd":"status"}'))
-        try:
-            line = await asyncio.wait_for(reader.readline(), 8)
-        except TimeoutError:
-            if not args.wifi and hasattr(args, "unpaired"):
-                args.unpaired.add(args.device)
-            raise
-        status = json.loads(session.unpack(line))
+    async with authenticated_link(args, key) as (session, reader, send, status):
         if status.get("ack") != "status":
             raise ConnectionError("Unexpected handshake")
+        if getattr(args, "usb", None):
+            if status.get("board") != "fnk0104b" or status.get("ok") is not True:
+                raise ConnectionError("Unexpected USB board")
+            if getattr(args, "bind_usb", None):
+                if port_id(args.usb) != args.usb_id or not args.usb_id:
+                    raise ConnectionError("USB identity changed during enrollment")
+                ENROLLMENT.write_text(args.usb_id, encoding="ascii")
+                print("Paired Freenove verified for automatic USB.")
+                return
         monitor = getattr(args, "release_monitor", None)
         if monitor:
             monitor.connected(status)
-        print(
-            "Buddy authenticated via", "Wi-Fi" if args.wifi else "BLE", file=sys.stderr
+        transport = (
+            "USB" if getattr(args, "usb", None) else "Wi-Fi" if args.wifi else "BLE"
         )
+        print("Buddy authenticated via", transport, file=sys.stderr)
         if getattr(args, "update", None):
             with args.update.open("rb") as file:
                 image = file.read(16 * 1024 * 1024 + 1)
@@ -539,7 +579,11 @@ async def relay(args):
                 print(json.dumps(response))
                 return
             if command["cmd"] == "network":
-                if status.get("concurrent_radios") is False:
+                if status.get("auto_link") is True:
+                    print(
+                        "Network saved. Buddy will restart and try Bluetooth before Wi-Fi."
+                    )
+                elif status.get("concurrent_radios") is False:
                     print(
                         "Restarting in Wi-Fi mode. Read the IP on Buddy and run "
                         "radio.py --wifi <device-ip>. To return, tap ORC, Pairing, Use BLE."
@@ -580,6 +624,10 @@ async def relay(args):
             while line := await asyncio.wait_for(reader.readline(), 35):
                 data = session.unpack(line)
                 message = json.loads(data)
+                if message.get("ack") == "link_mode" and getattr(
+                    args, "auto_usb", False
+                ):
+                    raise LinkRequested(message.get("mode"))
                 if message.get("ack") == "progress":
                     outbox.progress(message.get("bytes"))
                     continue
@@ -599,10 +647,15 @@ async def relay(args):
                             check = None
                             if candidate:
                                 raise UpdateReady(*candidate)
-                    if getattr(args, "observe", None) and outbox.sent_at is not None:
+                    if (
+                        getattr(args, "observe", None)
+                        and outbox.sent_at is not None
+                        and message.get("ok") is True
+                        and not message.get("standby")
+                    ):
                         args.observe(
                             "ack",
-                            args.wifi,
+                            observed_link(args),
                             round((time.monotonic() - outbox.sent_at) * 1000),
                         )
                     outbox.acknowledged()
@@ -629,6 +682,23 @@ async def relay(args):
             raise RuntimeError("Bridge exited")
 
         tasks = [asyncio.create_task(f()) for f in (upstream, downstream, writer)]
+        if getattr(args, "auto_usb", False) and not args.usb:
+
+            async def watch_usb():
+                while True:
+                    await asyncio.sleep(2)
+                    port = await asyncio.to_thread(registered_port)
+                    if (
+                        port
+                        and not args.usb_present
+                        and not outbox.replies
+                        and not sending.locked()
+                    ):
+                        raise UsbAttached
+                    if not port:
+                        args.usb_present = False
+
+            tasks.append(asyncio.create_task(watch_usb()))
         try:
             await asyncio.gather(*tasks)
         except UpdateReady as ready:
@@ -656,6 +726,9 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pair", metavar="PORT")
+    mode.add_argument(
+        "--bind-usb", metavar="PORT", help="Verify a paired Freenove for automatic USB"
+    )
     mode.add_argument("--ble", action="store_true")
     mode.add_argument(
         "--pair-ble",
@@ -699,6 +772,18 @@ async def main():
         help="Command to launch the bridge, before --stdio",
     )
     args = parser.parse_args()
+    if args.bind_usb:
+        if any(
+            v
+            for k, v in vars(args).items()
+            if k != "bind_usb" and v is not None and v is not False
+        ):
+            parser.error("Run --bind-usb on its own")
+        args.usb = args.bind_usb
+        args.usb_id = port_id(args.usb)
+        if not args.usb_id:
+            parser.error("Expected a Freenove native USB port with a serial number")
+        args.check = True
     if args.update and (
         not (args.ble or args.wifi)
         or args.check
@@ -752,25 +837,57 @@ async def main():
     await maintain_link(args)
 
 
+def observed_link(args):
+    return "USB" if getattr(args, "usb", None) else args.wifi
+
+
 async def maintain_link(args):
     args.unpaired = set()
     if not args.check:
         args.release_monitor = ReleaseMonitor()
+    automatic = getattr(args, "auto_usb", False)
+    try_usb = automatic
+    if automatic:
+        args.usb = None
+        args.usb_present = False
     while True:
         try:
+            if automatic:
+                args.usb = await asyncio.to_thread(registered_port) if try_usb else None
+                if try_usb:
+                    args.usb_present = bool(args.usb)
+                if args.usb:
+                    args.wifi = None
             if getattr(args, "observe", None):
-                args.observe("connecting", args.wifi)
+                args.observe("connecting", observed_link(args))
             if await relay(args):
                 await asyncio.sleep(5)
                 continue
             return
         except Exception as error:
             if getattr(args, "observe", None):
-                args.observe("retrying", args.wifi, error=type(error).__name__)
+                args.observe(
+                    "retrying", observed_link(args), error=type(error).__name__
+                )
             if args.check:
                 raise
+            if automatic and isinstance(error, LinkRequested):
+                args.wifi = args.fallback_wifi if error.mode == 3 else None
+                try_usb = error.mode in (0, 1)
+                await asyncio.sleep(1)
+                continue
+            if automatic and isinstance(error, UsbAttached):
+                try_usb = True
+                args.wifi = None
+                continue
+            if automatic and args.usb:
+                try_usb = False
+                args.usb = None
+                args.wifi = None
+                continue
             if args.fallback_wifi:
                 args.wifi = None if args.wifi else str(args.fallback_wifi)
+            try_usb = automatic and not args.wifi
             transport = "Wi-Fi" if args.wifi else "BLE"
             absent = isinstance(error, BuddyAbsent) and not args.fallback_wifi
             pause = getattr(args, "absent_pause", 4) if absent else 4

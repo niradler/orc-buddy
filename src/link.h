@@ -1,4 +1,5 @@
 #pragma once
+#include "link_policy.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
 enum Link { USB, BLE, WIFI };
@@ -17,6 +18,9 @@ void receiveRadioFrame(const uint8_t *data, size_t size, Link link);
 bool beginLinks();
 void stopLinksForSleep();
 bool bluetoothActive();
+bool wifiActive();
+LinkMode connectionMode();
+bool chooseConnection(LinkMode mode);
 bool networkSaved();
 bool switchRadio();
 void pollLinks();

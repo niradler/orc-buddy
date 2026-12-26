@@ -6,6 +6,7 @@ import json
 import secrets
 import time
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -18,10 +19,12 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from background import guard_scan, record, run_worker, supervise_once
 from radio import (
+    LinkRequested,
     Outbox,
     Pairing,
     ReleaseMonitor,
     Session,
+    authenticated_link,
     connect,
     controls,
     firmware_offer,
@@ -31,6 +34,7 @@ from radio import (
     relay,
 )
 from releases import describe, latest, signed_bytes, verify
+from usb_link import UsbReader, fingerprint, registered_port, write_frame
 
 
 class ReleaseTest(unittest.IsolatedAsyncioTestCase):
@@ -421,6 +425,104 @@ class StatusTest(unittest.TestCase):
 
 
 class ReconnectTest(unittest.IsolatedAsyncioTestCase):
+    async def test_only_the_initial_usb_read_can_retry(self):
+        calls = []
+
+        @asynccontextmanager
+        async def connect_fixture(_):
+            calls.append("open")
+            reader = SimpleNamespace(readline=AsyncMock(return_value=b"status"))
+            if calls.count("open") == 1:
+                reader.readline.side_effect = TimeoutError
+            try:
+                yield b"fixture", reader, AsyncMock()
+            finally:
+                calls.append("closed")
+
+        args = SimpleNamespace(usb="COM7", wifi=None)
+        with patch("radio.connect", connect_fixture), patch("radio.Session") as session:
+            session.return_value.unpack.return_value = b'{"ack":"status"}'
+            with self.assertRaisesRegex(TimeoutError, "after authentication"):
+                async with authenticated_link(args, b"fixture"):
+                    raise TimeoutError("after authentication")
+        self.assertEqual(calls, ["open", "closed", "open", "closed"])
+
+    async def test_usb_paces_a_full_frame_and_rejects_short_writes(self):
+        chunks = []
+
+        def write(data):
+            chunks.append(data)
+            return len(data)
+
+        payload = b"x" * 4521 + b"\n"
+        with patch("usb_link.asyncio.sleep") as sleep:
+            await write_frame(SimpleNamespace(write=write), payload)
+        self.assertEqual(b"".join(chunks), payload)
+        self.assertEqual(max(map(len, chunks)), 512)
+        self.assertEqual(sleep.await_count, len(chunks) - 1)
+        with self.assertRaises(ConnectionError):
+            await write_frame(SimpleNamespace(write=lambda _: 0), payload)
+
+    async def test_auto_prefers_cable_ble_wifi_and_returns_to_usb(self):
+        args = SimpleNamespace(
+            auto_usb=True, wifi=None, check=False, fallback_wifi="192.0.2.1"
+        )
+        seen = []
+
+        async def attempt(options):
+            seen.append((options.usb, options.wifi))
+            if len(seen) < 4:
+                raise ConnectionError
+
+        with (
+            patch("radio.registered_port", return_value="COM7"),
+            patch("radio.relay", attempt),
+            patch("radio.asyncio.sleep"),
+        ):
+            await maintain_link(args)
+        self.assertEqual(
+            seen, [("COM7", None), (None, None), (None, "192.0.2.1"), ("COM7", None)]
+        )
+
+    async def test_wifi_choice_skips_bluetooth_and_usb(self):
+        args = SimpleNamespace(
+            auto_usb=True, wifi=None, check=False, fallback_wifi="192.0.2.1"
+        )
+        with (
+            patch("radio.registered_port", return_value="COM7"),
+            patch("radio.relay", side_effect=[LinkRequested(3), None]),
+            patch("radio.asyncio.sleep"),
+        ):
+            await maintain_link(args)
+        self.assertEqual((args.usb, args.wifi), (None, "192.0.2.1"))
+
+    async def test_usb_identity_moves_ports_but_must_be_unique(self):
+        port = SimpleNamespace(
+            vid=0x303A, pid=0x1001, serial_number="fixture", device="COM17"
+        )
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "usb"
+            path.write_text(fingerprint(port))
+            with (
+                patch("usb_link.ENROLLMENT", path),
+                patch("usb_link.list_ports.comports", return_value=[port]) as ports,
+            ):
+                self.assertEqual(registered_port(), "COM17")
+                ports.return_value = [port, port]
+                self.assertIsNone(registered_port())
+                ports.return_value = [port]
+                port.serial_number = "other"
+                self.assertIsNone(registered_port())
+
+    async def test_usb_lines_handle_fragmentation_padding_and_oversize(self):
+        chunks = iter([b"one", b" \ntwo\n"])
+        reader = UsbReader(SimpleNamespace(in_waiting=12, read=lambda n: next(chunks)))
+        self.assertEqual(await reader.readline(), b"one")
+        self.assertEqual(await reader.readline(), b"two")
+        reader.pending.extend(b"a" * 90001)
+        with self.assertRaises(ConnectionError):
+            await reader.readline()
+
     async def test_fallback_closes_each_link_before_switching(self):
         seen = []
 
