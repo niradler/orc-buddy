@@ -24,6 +24,7 @@ from radio import (
     Pairing,
     ReleaseMonitor,
     Session,
+    UsbAttached,
     authenticated_link,
     connect,
     controls,
@@ -32,6 +33,7 @@ from radio import (
     install_firmware,
     maintain_link,
     relay,
+    watch_usb,
 )
 from releases import describe, latest, signed_bytes, verify
 from usb_link import UsbReader, fingerprint, registered_port, write_frame
@@ -425,6 +427,68 @@ class StatusTest(unittest.TestCase):
 
 
 class ReconnectTest(unittest.IsolatedAsyncioTestCase):
+    async def test_auto_reclaims_present_usb_only_after_safe_authenticated_probe(self):
+        ready = {
+            "ack": "status",
+            "ok": True,
+            "board": "fnk0104b",
+            "link_mode": 0,
+            "pending_pc": -1,
+        }
+        attempts = iter(
+            [
+                PermissionError(),
+                InvalidTag(),
+                TimeoutError(),
+                ready | {"link_mode": 2},
+                ready | {"link_mode": 3},
+                ready | {"waiting": True},
+                ready | {"pending_pc": 1},
+                ready | {"screen": 3},
+                ready | {"updating": True},
+                ready,
+            ]
+        )
+        probes = []
+
+        @asynccontextmanager
+        async def probe(args, key):
+            probes.append(args.usb)
+            result = next(attempts)
+            if isinstance(result, Exception):
+                raise result
+            yield None, None, None, result
+
+        with (
+            patch("radio.authenticated_link", probe),
+            patch("radio.registered_port", return_value="COM7"),
+            patch("radio.asyncio.sleep") as pause,
+            self.assertRaises(UsbAttached),
+        ):
+            await watch_usb(b"fixture", Outbox(), asyncio.Lock())
+        self.assertEqual(probes, ["COM7"] * 10)
+        self.assertEqual([c.args[0] for c in pause.await_args_list], [2] + [12] * 9)
+
+    async def test_busy_usb_clears_without_replug_or_wifi_detour(self):
+        args = SimpleNamespace(
+            auto_usb=True, check=False, wifi=None, fallback_wifi="192.0.2.1"
+        )
+        seen = []
+
+        async def attempt(options):
+            seen.append((options.usb, options.wifi))
+            if len(seen) == 1:
+                raise PermissionError
+            if len(seen) == 2:
+                raise UsbAttached
+
+        with (
+            patch("radio.registered_port", return_value="COM7"),
+            patch("radio.relay", attempt),
+        ):
+            await maintain_link(args)
+        self.assertEqual(seen, [("COM7", None), (None, None), ("COM7", None)])
+
     async def test_only_the_initial_usb_read_can_retry(self):
         calls = []
 

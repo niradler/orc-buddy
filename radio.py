@@ -21,7 +21,7 @@ from pathlib import Path
 
 import serial
 from bleak import BleakClient, BleakScanner
-from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.exceptions import InvalidSignature, InvalidTag, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -521,6 +521,41 @@ async def authenticated_link(args, key):
             return
 
 
+async def watch_usb(key, outbox, sending):
+    """Keep the radio feed until the enrolled USB endpoint is ready again."""
+    delay = 2
+    while True:
+        await asyncio.sleep(delay)
+        delay = 2
+        if outbox.replies or sending.locked() or outbox.sent_at is not None:
+            continue
+        try:
+            port = await asyncio.to_thread(registered_port)
+            if not port:
+                continue
+            delay = 12
+            probe = argparse.Namespace(usb=port, wifi=None)
+            async with authenticated_link(probe, key) as (_, _, _, state):
+                if (
+                    not isinstance(state, dict)
+                    or state.get("ack") != "status"
+                    or state.get("ok") is not True
+                    or state.get("board") != "fnk0104b"
+                    or state.get("link_mode") != 0
+                    or state.get("pending_pc") != -1
+                    or state.get("waiting")
+                    or state.get("updating")
+                    or state.get("trust_screen")
+                    or state.get("screen") in (1, 2, 3)
+                ):
+                    continue
+        except (OSError, ValueError, InvalidTag):
+            # A busy port or failed probe must never take down a working radio.
+            continue
+        if not outbox.replies and not sending.locked() and outbox.sent_at is None:
+            raise UsbAttached
+
+
 async def relay(args):
     key = KEY.read_bytes()
     async with authenticated_link(args, key) as (session, reader, send, status):
@@ -682,23 +717,12 @@ async def relay(args):
             raise RuntimeError("Bridge exited")
 
         tasks = [asyncio.create_task(f()) for f in (upstream, downstream, writer)]
-        if getattr(args, "auto_usb", False) and not args.usb:
-
-            async def watch_usb():
-                while True:
-                    await asyncio.sleep(2)
-                    port = await asyncio.to_thread(registered_port)
-                    if (
-                        port
-                        and not args.usb_present
-                        and not outbox.replies
-                        and not sending.locked()
-                    ):
-                        raise UsbAttached
-                    if not port:
-                        args.usb_present = False
-
-            tasks.append(asyncio.create_task(watch_usb()))
+        if (
+            getattr(args, "auto_usb", False)
+            and not args.usb
+            and status.get("link_mode") == 0
+        ):
+            tasks.append(asyncio.create_task(watch_usb(key, outbox, sending)))
         try:
             await asyncio.gather(*tasks)
         except UpdateReady as ready:
@@ -849,13 +873,10 @@ async def maintain_link(args):
     try_usb = automatic
     if automatic:
         args.usb = None
-        args.usb_present = False
     while True:
         try:
             if automatic:
                 args.usb = await asyncio.to_thread(registered_port) if try_usb else None
-                if try_usb:
-                    args.usb_present = bool(args.usb)
                 if args.usb:
                     args.wifi = None
             if getattr(args, "observe", None):
