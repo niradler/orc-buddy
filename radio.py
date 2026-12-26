@@ -219,10 +219,11 @@ async def connect(args):
             writer.close()
         return
     unpaired = getattr(args, "unpaired", set())
-    device = await BleakScanner.find_device_by_filter(
-        lambda d, a: SERVICE in a.service_uuids and d.address not in unpaired,
-        timeout=getattr(args, "scan_seconds", 30),
-    )
+    with getattr(args, "scan_guard", contextlib.nullcontext)():
+        device = await BleakScanner.find_device_by_filter(
+            lambda d, a: SERVICE in a.service_uuids and d.address not in unpaired,
+            timeout=getattr(args, "scan_seconds", 30),
+        )
     if device is None and unpaired:
         unpaired.clear()
         raise BuddyUnpaired("Only unpaired Buddies in range")

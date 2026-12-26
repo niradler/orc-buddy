@@ -181,7 +181,7 @@ Install starts one background bridge immediately and at each sign-in. On Freenov
 
 Buddy does not need to be nearby. The bridge retries connection errors itself and connects when Buddy appears. Status reports the last authenticated feed acknowledgment and stops reporting online after 30 seconds without one. The latest timestamp, transport, process ID, event, latency and error type are kept in `~/.orc/buddy-status.json`. Uninstall stops the bridge and preserves pairing. The bridge needs the computer awake, the user signed in and ORC available.
 
-**Windows** checks every minute and starts the worker if it has stopped. Duplicate starts are ignored.
+**Windows** checks every minute and starts the worker if it has stopped. Duplicate starts are ignored. If Bluetooth discovery hangs for 45 seconds, the supervisor restarts the worker on the configured Wi-Fi address, or on Bluetooth if no address was provided. This deadline ends before a device connection begins.
 
 **macOS** requires the Xcode Command Line Tools (`xcode-select --install`). Install builds a small **ORC Buddy** app in `~/.orc` because macOS grants Bluetooth access to apps, and adds a LaunchAgent that restarts the worker if it stops. macOS asks for Bluetooth access, and for folder access if the checkout is in Documents, Desktop or Downloads. Allow both. To change them later, open **System Settings → Privacy & Security**. If several Buddies are nearby, the bridge skips the ones that don't answer with this computer's key. While no paired Buddy is in range, a Bluetooth-only bridge scans for 20 seconds, then waits 20 seconds. Logs are in `~/.orc/logs/buddy.log`.
 

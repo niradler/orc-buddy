@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,12 +16,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from background import record
+from background import guard_scan, record, run_worker, supervise_once
 from radio import (
     Outbox,
     Pairing,
     ReleaseMonitor,
     Session,
+    connect,
     controls,
     firmware_offer,
     frame_parts,
@@ -360,6 +362,46 @@ class UpdateTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     b"".join(packet[1:] for packet in send_log[1:]), self.image
                 )
+
+
+def blocked_scan(args, pipe):
+    def freeze(*args, **kwargs):
+        # Like WinRT watcher.start(), this prevents asyncio timers from running.
+        time.sleep(8)
+
+    async def try_ble(args):
+        args.wifi = None
+        async with connect(args):
+            raise AssertionError("Unexpected connection")
+
+    with (
+        patch("background.maintain_link", try_ble),
+        patch("radio.BleakScanner.find_device_by_filter", side_effect=freeze),
+    ):
+        run_worker(args, pipe)
+
+
+def finished_scans(args, pipe):
+    try:
+        with guard_scan(pipe):
+            raise OSError
+    except OSError:
+        pass
+    with guard_scan(pipe):
+        pass
+    time.sleep(0.5)  # A live session must outlast the discovery deadline.
+
+
+class WatchdogTest(unittest.TestCase):
+    def test_blocked_native_scan_restarts_with_original_wifi(self):
+        args = SimpleNamespace(wifi="192.0.2.1")
+        with patch("background.record") as record_event:
+            self.assertTrue(supervise_once(args, worker=blocked_scan, timeout=0.3))
+            record_event.assert_called_once_with("scan_timeout", None)
+        self.assertEqual(args.wifi, "192.0.2.1")
+
+    def test_failed_and_successful_scans_disarm_the_deadline(self):
+        self.assertFalse(supervise_once(None, worker=finished_scans, timeout=0.3))
 
 
 class StatusTest(unittest.TestCase):
