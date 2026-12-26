@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ApiResult } from "@orcai/sdk";
 import { createOrcClient } from "@orcai/sdk";
 import type { Quota } from "./protocol.js";
@@ -74,6 +77,14 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+function localSecret(): string | undefined {
+  if (process.env.ORC_API_SECRET !== undefined) return process.env.ORC_API_SECRET;
+  const path = join(process.env.ORC_HOME?.trim() || join(homedir(), ".orc"), "config.json");
+  if (!existsSync(path)) return undefined;
+  const secret: unknown = JSON.parse(readFileSync(path, "utf8")).api?.secret;
+  return typeof secret === "string" ? secret : undefined;
+}
+
 export function createBuddyApi(options: BuddyApiOptions = {}) {
   const local = "http://127.0.0.1:7700";
   const baseUrl = (options.baseUrl ?? process.env.ORC_API_BASE ?? local).replace(/\/$/, "");
@@ -89,8 +100,7 @@ export function createBuddyApi(options: BuddyApiOptions = {}) {
       ))
   )
     throw new Error("Buddy requires HTTPS or a loopback API URL.");
-  const secret =
-    options.secret ?? (target.origin === local ? process.env.ORC_API_SECRET : undefined);
+  const secret = options.secret ?? (target.origin === local ? localSecret() : undefined);
   const credential = options.token ?? secret;
   const headers: Record<string, string> = credential
     ? { Authorization: `Bearer ${credential}` }

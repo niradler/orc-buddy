@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { dirname, join } from "node:path";
 import type { Command } from "commander";
+import { manageMac } from "./startup-macos";
 
 type Options = { python?: string; wifi?: string; project?: string };
 
@@ -14,13 +15,16 @@ export function checkOptions(opts: Options) {
 }
 
 function manage(operation: string, opts: Options) {
-  if (process.platform !== "win32") throw new Error("Automatic startup requires Windows");
+  const mac = process.platform === "darwin";
+  if (!mac && process.platform !== "win32")
+    throw new Error("Automatic startup requires Windows or macOS");
   checkOptions(opts);
   const root = dirname(import.meta.dir);
   let worker = "";
   if (operation === "install") {
-    const local = join(root, ".venv", "Scripts", "python.exe");
-    const python = opts.python ?? (existsSync(local) ? local : "python.exe");
+    const local = join(root, ".venv", ...(mac ? ["bin", "python"] : ["Scripts", "python.exe"]));
+    const fallback = mac ? "python3" : "python.exe";
+    const python = opts.python ?? (existsSync(local) ? local : fallback);
     const exe = execFileSync(
       python,
       [
@@ -31,8 +35,18 @@ function manage(operation: string, opts: Options) {
       ],
       { cwd: root, windowsHide: true, encoding: "utf8", timeout: 15000 },
     ).trim();
-    worker = join(dirname(exe), "pythonw.exe");
+    worker = mac ? exe : join(dirname(exe), "pythonw.exe");
     if (!existsSync(worker)) throw new Error("Install Windows Python with pythonw.exe");
+  }
+  if (mac) {
+    manageMac(operation, {
+      root,
+      python: worker,
+      bun: process.execPath,
+      wifi: opts.wifi,
+      project: opts.project,
+    });
+    return;
   }
   const shell = join(
     process.env.SystemRoot ?? "C:\\Windows",
@@ -64,9 +78,9 @@ export function addStartupCommands(command: Command) {
   for (const operation of ["install", "status", "uninstall"]) {
     const child = command.command(operation).description(
       {
-        install: "Start the wireless bridge now and at Windows sign-in",
-        status: "Check Windows startup and last board acknowledgment",
-        uninstall: "Stop the Windows bridge and disable sign-in startup",
+        install: "Start the wireless bridge now and at sign-in",
+        status: "Check startup and last board acknowledgment",
+        uninstall: "Stop the bridge and disable sign-in startup",
       }[operation] ?? "",
     );
     if (operation === "install")

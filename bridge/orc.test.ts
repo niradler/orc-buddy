@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createBuddyApi } from "./orc.js";
 
 test("alternate API gets only explicitly provided credentials", async () => {
@@ -28,6 +31,32 @@ test("alternate API gets only explicitly provided credentials", async () => {
     else process.env.ORC_API_SECRET = previous;
   }
 });
+test("local ORC profile credentials reach only the default local server", () => {
+  const { ORC_API_SECRET, ORC_HOME } = process.env;
+  const home = mkdtempSync(join(tmpdir(), "buddy-orc-"));
+  try {
+    writeFileSync(join(home, "config.json"), JSON.stringify({ api: { secret: "profile-test" } }));
+    process.env.ORC_HOME = home;
+    delete process.env.ORC_API_SECRET;
+    const local = "http://127.0.0.1:7700";
+    expect(createBuddyApi({ baseUrl: local }).headers).toEqual({
+      Authorization: "Bearer profile-test",
+    });
+    expect(createBuddyApi({ baseUrl: "http://127.0.0.1:7701" }).headers).toEqual({});
+    expect(createBuddyApi({ baseUrl: "https://orc.example.com" }).headers).toEqual({});
+    process.env.ORC_API_SECRET = "env-test";
+    expect(createBuddyApi({ baseUrl: local }).headers).toEqual({
+      Authorization: "Bearer env-test",
+    });
+  } finally {
+    rmSync(home, { recursive: true });
+    if (ORC_API_SECRET === undefined) delete process.env.ORC_API_SECRET;
+    else process.env.ORC_API_SECRET = ORC_API_SECRET;
+    if (ORC_HOME === undefined) delete process.env.ORC_HOME;
+    else process.env.ORC_HOME = ORC_HOME;
+  }
+});
+
 test("rejects remote plaintext and credentials embedded in URLs", () => {
   for (const baseUrl of [
     "http://example.com",

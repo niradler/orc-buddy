@@ -1,10 +1,12 @@
-"""Windowless Windows worker. Task Scheduler owns process recovery."""
+"""Background worker. Task Scheduler or launchd owns process recovery."""
 
 import argparse
 import asyncio
 import ipaddress
 import json
 import os
+import stat
+import sys
 import time
 from pathlib import Path
 
@@ -13,7 +15,13 @@ from radio import KEY, maintain_link
 STATUS = KEY.with_name("buddy-status.json")
 
 
-def record(event, wifi, elapsed=None):
+def trim_log():
+    log = os.fstat(2)
+    if stat.S_ISREG(log.st_mode) and log.st_size > 1_000_000:
+        os.ftruncate(2, 0)
+
+
+def record(event, wifi, elapsed=None, error=None):
     state = {
         "pid": os.getpid(),
         "time": time.time(),
@@ -21,6 +29,8 @@ def record(event, wifi, elapsed=None):
         "event": event,
         "ms": elapsed,
     }
+    if error:
+        state["error"] = error
     try:
         tmp = STATUS.with_suffix(".tmp")
         tmp.write_text(json.dumps(state), encoding="utf8")
@@ -40,6 +50,15 @@ def main():
     args.fallback_wifi = args.wifi
     args.check = False
     args.observe = record
+    if sys.platform == "darwin":
+        args.scan_seconds = 10
+        args.absent_pause = 20
+
+        def observe(*event, **detail):
+            trim_log()
+            record(*event, **detail)
+
+        args.observe = observe
     cli = Path(__file__).resolve().parent / "bridge" / "cli.ts"
     args.bridge = [args.bun, "--no-env-file", str(cli)]
     asyncio.run(maintain_link(args))

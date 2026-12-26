@@ -194,6 +194,10 @@ def frame_parts(line, chunk=None):
         yield bytes([marker]) + line[start : start + chunk]
 
 
+class BuddyAbsent(ConnectionError):
+    pass
+
+
 @contextlib.asynccontextmanager
 async def connect(args):
     if args.wifi:
@@ -211,10 +215,11 @@ async def connect(args):
             writer.close()
         return
     device = await BleakScanner.find_device_by_filter(
-        lambda _, a: SERVICE in a.service_uuids, timeout=30
+        lambda _, a: SERVICE in a.service_uuids,
+        timeout=getattr(args, "scan_seconds", 30),
     )
     if device is None:
-        raise ConnectionError("No Buddy in range")
+        raise BuddyAbsent("No Buddy in range")
     reader = asyncio.StreamReader(limit=90000)
     async with BleakClient(
         device,
@@ -746,17 +751,19 @@ async def maintain_link(args):
             return
         except Exception as error:
             if getattr(args, "observe", None):
-                args.observe("retrying", args.wifi)
+                args.observe("retrying", args.wifi, error=type(error).__name__)
             if args.check:
                 raise
             if args.fallback_wifi:
                 args.wifi = None if args.wifi else str(args.fallback_wifi)
             transport = "Wi-Fi" if args.wifi else "BLE"
+            absent = isinstance(error, BuddyAbsent) and not args.fallback_wifi
+            pause = getattr(args, "absent_pause", 4) if absent else 4
             print(
-                f"Link lost ({type(error).__name__}). Trying {transport} in 4 seconds.",
+                f"Link lost ({type(error).__name__}). Trying {transport} in {pause} seconds.",
                 file=sys.stderr,
             )
-            await asyncio.sleep(4)
+            await asyncio.sleep(pause)
 
 
 if __name__ == "__main__":

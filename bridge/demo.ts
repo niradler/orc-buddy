@@ -5,7 +5,7 @@ import { BuddyCommandSchema, BuddySnapshotSchema, encodeLine } from "./protocol.
 import { openSerialTransport } from "./transports/serial.js";
 
 const mode = process.argv[2];
-if (!mode) throw Error("Use bun run demo COM3, --check or --stdio");
+if (!mode) throw Error("Use bun run demo <port>, --check or --stdio");
 const pending = BuddySnapshotSchema.parse({
   v: 1,
   t: 0,

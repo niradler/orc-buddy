@@ -44,7 +44,7 @@ export function buddyCommand(): Command {
   );
 
   command
-    .option("--device <path>", "Serial device path (COM5, /dev/ttyUSB0, …)")
+    .option("--device <path>", "Serial device path (COM5, /dev/cu.usbmodem101, /dev/ttyUSB0, …)")
     .option("--baud <n>", "Serial baud rate", "115200")
     .option("--simulate", "Render the buddy in the terminal instead of a device")
     .option("--url <url>", "ORC API base URL (default: config)")
