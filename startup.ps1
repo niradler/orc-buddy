@@ -29,7 +29,17 @@ if ($Operation -eq 'status') {
     if (Test-Path -LiteralPath $path) {
         $state = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [Math]::Floor($state.time)
-        $current = $state.time -ge ([DateTimeOffset]$task.LastRunTime).ToUnixTimeSeconds()
+        # IgnoreNew still advances LastRunTime on each one-minute recovery tick.
+        # Only accept a report from a live worker in the current launcher lifetime.
+        $instance = $task.GetInstances(0) | Select-Object -First 1
+        $current = $false
+        if ($instance.EnginePID -gt 0 -and $state.pid -gt 0) {
+            $launcher = Get-Process -Id $instance.EnginePID -ErrorAction SilentlyContinue
+            $worker = Get-Process -Id $state.pid -ErrorAction SilentlyContinue
+            if ($launcher -and $worker -and $worker.StartTime -ge $launcher.StartTime) {
+                $current = $state.time -ge ([DateTimeOffset]$worker.StartTime).ToUnixTimeSeconds()
+            }
+        }
         if ($current -and $age -ge 0 -and $age -lt 30 -and $state.event -eq 'ack') {
             Write-Output "Online over $($state.link). Board acknowledged a feed $age seconds ago ($($state.ms) ms)."
             return
