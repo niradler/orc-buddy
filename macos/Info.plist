@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.niradler.orc-buddy</string>
+	<key>CFBundleName</key>
+	<string>ORC Buddy</string>
+	<key>CFBundleExecutable</key>
+	<string>orc-buddy</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>ORC Buddy uses Bluetooth to find and connect to your paired Buddy display.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>ORC Buddy runs from a source checkout that may be in your Documents folder.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>ORC Buddy runs from a source checkout that may be on your Desktop.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>ORC Buddy runs from a source checkout that may be in your Downloads folder.</string>
+</dict>
+</plist>

@@ -34,7 +34,7 @@ export async function openSerialTransport(
 ): Promise<BuddyTransport> {
   if (!Number.isSafeInteger(baudRate) || baudRate <= 0 || baudRate > 4000000)
     throw new Error("Invalid serial baud rate.");
-  if (process.platform === "win32" && process.versions.bun) return openWindowsPort(path, baudRate);
+  if (process.versions.bun) return openPortInNode(path, baudRate);
   const { SerialPort } = await loadSerialPort();
   const port = new SerialPort({ path, baudRate, autoOpen: false });
   await new Promise<void>((resolve, reject) => {
@@ -81,9 +81,10 @@ export async function openSerialTransport(
   };
 }
 
-// On Windows the binding can enumerate ports under Bun but its overlapped
-// reads and writes do not complete. Keep Node responsible only for raw bytes.
-const windowsPortWorker = `
+// The binding can enumerate ports under Bun, but on Windows its overlapped reads
+// and writes do not complete and on macOS opening a port crashes Bun.
+// Keep Node responsible only for raw bytes.
+const portWorker = `
 const {SerialPort} = require(process.argv[1]);
 const port = new SerialPort({path:process.argv[2],baudRate:Number(process.argv[3]),autoOpen:false});
 port.on("error",()=>process.exit(2));
@@ -97,13 +98,16 @@ port.open(error=>{
 });
 `;
 
-async function openWindowsPort(path: string, baudRate: number): Promise<BuddyTransport> {
+async function openPortInNode(path: string, baudRate: number): Promise<BuddyTransport> {
   const binding = createRequire(import.meta.url).resolve("serialport");
-  const child = spawn("node", ["-e", windowsPortWorker, "--", binding, path, String(baudRate)], {
+  const child = spawn("node", ["-e", portWorker, "--", binding, path, String(baudRate)], {
     windowsHide: true,
     stdio: "pipe",
     shell: false,
-    env: { SystemRoot: process.env.SystemRoot, Path: process.env.PATH },
+    env:
+      process.platform === "win32"
+        ? { SystemRoot: process.env.SystemRoot, Path: process.env.PATH }
+        : { PATH: process.env.PATH },
   });
   const decoder = new LineDecoder();
   const utf8 = new StringDecoder("utf8");
@@ -124,7 +128,7 @@ async function openWindowsPort(path: string, baudRate: number): Promise<BuddyTra
       clearTimeout(timeout);
       reject(
         new Error(
-          "Could not open the Windows serial port. Check Node.js, the port name and other serial monitors.",
+          "Could not open the serial port. Check Node.js, the port name and other serial monitors.",
         ),
       );
     };

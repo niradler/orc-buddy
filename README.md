@@ -24,11 +24,11 @@ The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch.
 
 ## Connect to ORC
 
-Install Bun 1.4 or later. Windows USB also requires Node.js on PATH.
+Install Bun 1.4 or later. USB also requires Node.js on PATH.
 
-Start ORC. Supply its existing `ORC_API_SECRET` through the environment for the default local server at `http://127.0.0.1:7700`. For a different endpoint, set `ORC_API_BASE` to the server origin and provide `ORC_BUDDY_TOKEN` securely. The token takes precedence. Keep credentials out of shell history and Git.
+Start ORC. For the default local server at `http://127.0.0.1:7700`, the bridge reads the secret from your ORC profile in `~/.orc/config.json`. Set `ORC_API_SECRET` to override it. For a different endpoint, set `ORC_API_BASE` to the server origin and provide `ORC_BUDDY_TOKEN` securely. The token takes precedence. Keep credentials out of shell history and Git.
 
-Connect Buddy by USB and run `bun run buddy --list-ports`. Replace `COM3` with the verified port and keep the bridge running.
+Connect Buddy by USB and run `bun run buddy --list-ports`. Replace `COM3` with the verified port and keep the bridge running. On macOS, ports look like `/dev/cu.usbmodem101`. If the list shows a `/dev/tty.` name, use the matching `/dev/cu.` name.
 
 ```sh
 bun run buddy --device COM3
@@ -167,19 +167,25 @@ Match the board name and all 12 hash characters on the display and in the termin
 
 Run the same check again, using the new IP if it changed. Confirm the same board, the other app slot and `updating: false` before restarting the bridge. An interrupted write leaves the original slot selected. If the final acknowledgement is lost, check which slot booted before doing anything else. Use [USB recovery](docs/firmware.md#build-and-flash-from-source) if neither paired connection works.
 
-### Start automatically on Windows
+### Start automatically at sign-in
 
-Pair Buddy first and stop any foreground bridge. Install the radio dependencies in a virtual environment named `.venv` in this checkout, or pass `--python <path-to-python.exe>` to the installer. Use a stable checkout and Bun installation. Make sure the usual ORC credentials are available to your Windows user at sign-in. A variable set only in the current terminal will not reach Task Scheduler.
+This works on Windows and macOS. Pair Buddy first and stop any foreground bridge. Install the radio dependencies in a virtual environment named `.venv` in this checkout, or pass `--python <path>` to the installer. Use a stable checkout and Bun installation. The bridge uses your local ORC profile. A variable set only in the current terminal will not reach the background bridge.
 
-```powershell
+```sh
 bun run buddy install
 bun run buddy status
 bun run buddy uninstall
 ```
 
-Install starts one windowless bridge immediately and at each Windows sign-in. On Freenove, add `--wifi <device-ip>` to the install command to start on Wi-Fi and try Bluetooth if the link drops. Omit the flag for Bluetooth only. Include `--project <id>` to restrict the feed. Reinstall with the desired options after moving the checkout, changing interpreters or changing the board address. The task uses your interactive account without storing a password. The task definition contains local paths and optional device IP and project ID. Keep this checkout trusted.
+Install starts one background bridge immediately and at each sign-in. On Freenove, add `--wifi <device-ip>` to the install command to start on Wi-Fi and try Bluetooth if the link drops. Omit the flag for Bluetooth only. Include `--project <id>` to restrict the feed. Reinstall with the desired options after moving the checkout, changing interpreters or changing the board address. The startup entry runs as you without storing a password or ORC secret. It contains local paths and optional device IP and project ID. Keep this checkout trusted.
 
-Windows checks every minute and starts the worker if it has stopped. Duplicate starts are ignored. The bridge retries connection errors itself. Status reports the last authenticated feed acknowledgment and stops reporting online after 30 seconds without one. The latest timestamp, transport, process ID, event and latency are kept in `~/.orc/buddy-status.json`. Uninstall stops the task and preserves pairing. The bridge needs the PC awake, the user signed in and ORC available.
+Buddy does not need to be nearby. The bridge retries connection errors itself and connects when Buddy appears. Status reports the last authenticated feed acknowledgment and stops reporting online after 30 seconds without one. The latest timestamp, transport, process ID, event, latency and error type are kept in `~/.orc/buddy-status.json`. Uninstall stops the bridge and preserves pairing. The bridge needs the computer awake, the user signed in and ORC available.
+
+**Windows** checks every minute and starts the worker if it has stopped. Duplicate starts are ignored.
+
+**macOS** requires the Xcode Command Line Tools (`xcode-select --install`). Install builds a small **ORC Buddy** app in `~/.orc` because macOS grants Bluetooth access to apps, and adds a LaunchAgent that restarts the worker if it stops. macOS asks for Bluetooth access, and for folder access if the checkout is in Documents, Desktop or Downloads. Allow both. To change them later, open **System Settings → Privacy & Security**. If several Buddies are nearby, the bridge skips the ones that don't answer with this computer's key. While no paired Buddy is in range, a Bluetooth-only bridge scans for 20 seconds, then waits 20 seconds. Logs are in `~/.orc/logs/buddy.log`.
+
+When you run `radio.py` yourself on macOS, Bluetooth access belongs to the terminal app. If Python stops with `Abort trap: 6`, that app cannot request Bluetooth access. Use Terminal instead.
 
 ### Change device settings
 

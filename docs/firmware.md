@@ -35,7 +35,7 @@ For OTA, verify the running profile and inactive slot capacity before sending th
 
 ## Build and flash from source
 
-Flashing replaces existing software. Back up the complete flash privately. Stop serial monitors and bridges. Use a data cable, check the USB port and select just one environment. If two adapters look identical, connect them one at a time. Run these commands in the checkout with PlatformIO Core installed. Replace `COM3` and `cyd` throughout with your port and environment.
+Flashing replaces existing software. Back up the complete flash privately. Stop serial monitors and bridges. Use a data cable, check the USB port and select just one environment. If two adapters look identical, connect them one at a time. Run these commands in the checkout with PlatformIO Core installed. Replace `COM3` and `cyd` throughout with your port and environment. On macOS, use the `/dev/cu.` port name.
 
 ```sh
 pio device list
@@ -51,22 +51,23 @@ Tap **ORC** to open [Settings](../README.md#device-settings). Choose **Rotate** 
 
 ## Prepare a signed automatic update
 
-The release owner uses PowerShell 7.2 or later on Windows and the project's Python environment. Keep signing separate from operating a bridge. The public key in `src/release_key.inc` is shared by the bridge and firmware. An empty string disables automatic updates.
+The release owner uses the project's Python environment, with PowerShell 7.2 or later on Windows. On macOS, use `sign_release.py`. Keep signing separate from operating a bridge. The public key in `src/release_key.inc` is shared by the bridge and firmware. An empty string disables automatic updates.
 
 * For a new publisher only, run `./sign-release.ps1 -Initialize` once from a trusted checkout. This creates a P-256 key protected by Windows DPAPI for the current user in `~/.orc/buddy-release.dpapi`. The tool refuses to replace an existing key or pin. Protect the signing account and preserve its recovery material privately. Other processes running under that account can use DPAPI too. Never distribute the private file.
+* On macOS, `python sign_release.py --initialize` does the same for a new publisher and keeps the key in your login Keychain. To sign for the key that is already pinned, run `python sign_release.py --import-key` and paste its Base64-encoded PKCS#8 DER. The tool accepts only the pinned key and refuses to replace a saved one. Other processes running as you may be able to read it.
 * Ship the public pin to devices and bridges through a trusted initial installation. A key change requires another trusted installation. Increment `BUDDY_RELEASE` in `src/release.h` before each stable release. Release numbers are positive 32-bit integers and must increase even for a replacement build.
-* Build clean production profiles with bench flags unset. For each profile run the local image check, then `./sign-release.ps1 -Board fnk0104b -Python ./.venv/Scripts/python.exe` with the matching board name. The signer checks the production marker, release identity, pin, image size and checksum. It writes `buddy-fnk0104b.bin` and `buddy-fnk0104b.json` under `.pio/build/fnk0104b/`. Use the corresponding pairs for CYD.
+* Build clean production profiles with bench flags unset. For each profile run the local image check, then `./sign-release.ps1 -Board fnk0104b -Python ./.venv/Scripts/python.exe` on Windows or `python sign_release.py --board fnk0104b` on macOS, with the matching board name. The signer checks the production marker, release identity, pin, image size and checksum. It writes `buddy-fnk0104b.bin` and `buddy-fnk0104b.json` under `.pio/build/fnk0104b/`. Use the corresponding pairs for CYD.
 * After review, attach both files for each supported board to the same stable GitHub release in `niradler/orc-buddy`. Use a tag such as `v1.2.3`. The script never publishes. Never include a bootloader, partition image or credentials in an OTA asset.
 
 Before rollout, test on a spare board with a separate signing identity. Verify manual mode, opt-in, revocation, a different paired computer, an interrupted write, a newer valid release and a reboot into the opposite slot. Never use a test signing key for release builds.
 
-For GitHub Actions signing, the repository secret `BUDDY_RELEASE_SIGNING_KEY` holds Base64-encoded PKCS#8 DER. Only a trusted release job should receive it. Import it in memory, compare the derived public key with the checked-in pin, and sign the [canonical manifest](protocol.md#signed-automatic-updates). Never give the secret to pull-request code or include it in commands, logs, caches or artifacts. The bridge needs only the public pin. The local signing tool uses Windows DPAPI and never calls GitHub. Keep separate recovery material because GitHub only returns secret metadata.
+For GitHub Actions signing, the repository secret `BUDDY_RELEASE_SIGNING_KEY` holds Base64-encoded PKCS#8 DER. Only a trusted release job should receive it. Import it in memory, compare the derived public key with the checked-in pin, and sign the [canonical manifest](protocol.md#signed-automatic-updates). Never give the secret to pull-request code or include it in commands, logs, caches or artifacts. The bridge needs only the public pin. The local signing tools use Windows DPAPI or the macOS Keychain and never call GitHub. Keep separate recovery material because GitHub only returns secret metadata.
 
 ## Install a Freenove release bundle
 
 Use the FNK0104B bundle from [Releases](https://github.com/niradler/orc-buddy/releases) only with that board. Classic ESP32 uses a different bootloader offset. Use the source instructions above for CYD.
 
-Extract the firmware ZIP and open a terminal in that folder. Check the files against `SHA256SUMS` using `sha256sum -c SHA256SUMS` or compare the output of `Get-FileHash *.bin` in PowerShell. Install esptool in a Python virtual environment and check the target. Replace `COM3` with your port throughout.
+Extract the firmware ZIP and open a terminal in that folder. Check the files against `SHA256SUMS` using `sha256sum -c SHA256SUMS`, `shasum -a 256 -c SHA256SUMS` on macOS, or compare the output of `Get-FileHash *.bin` in PowerShell. Install esptool in a Python virtual environment and check the target. Replace `COM3` with your port throughout.
 
 ```sh
 python -m pip install "esptool>=4.8,<5"
