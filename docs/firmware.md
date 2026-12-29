@@ -10,7 +10,7 @@ All profiles use a 240×320 panel. Check the actual controller and wiring. USB c
 | `cyd` | ESP32-2432S028R, classic ESP32, 4 MB flash, ILI9341 | XPT2046 | USB + BLE or Wi-Fi | Inversion on, 50% |
 | `cyd-st7789` | Classic 4 MB CYD with ST7789, often dual USB | XPT2046 | USB + BLE or Wi-Fi | Inversion off, 50% |
 
-Freenove uses the ES8311, supports both radios together and measures battery voltage through its onboard divider. The standard CYD routes DAC2 on GPIO26 to its amplified P4 speaker connector. It has no dedicated battery sensing circuit. See the [CYD pinout](https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display/blob/main/PINS.md) and [schematic](https://www.ardboard.com/downloads/ESP32_2432S028R_Schematics.pdf).
+Freenove uses the ES8311, powers only the selected radio and measures battery voltage through its onboard divider. The standard CYD routes DAC2 on GPIO26 to its amplified P4 speaker connector. It has no dedicated battery sensing circuit. See the [CYD pinout](https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display/blob/main/PINS.md) and [schematic](https://www.ardboard.com/downloads/ESP32_2432S028R_Schematics.pdf).
 
 Both CYDs start with Bluetooth and switch to Wi-Fi after [network setup](../README.md#connect-over-wi-fi). Switching radios in **ORC → Pairing** restarts the board. USB stays available in either mode. Both CYD builds draw a 16-color screen in four strips and parse USB, Bluetooth and Wi-Fi frames in place. This leaves room for a complete 64 KiB inbox without PSRAM. Tap **ORC** then **Pairing** to [trust a computer over Bluetooth](../README.md#trust-a-computer-over-bluetooth). Use a stylus or steady pressure on its resistive screen.
 

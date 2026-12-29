@@ -20,7 +20,7 @@ constexpr char serviceId[] = "7857e861-08df-4c18-a9c6-77db6b951501";
 constexpr char channelId[] = "7857e861-08df-4c18-a9c6-77db6b951502";
 constexpr char helloId[] = "7857e861-08df-4c18-a9c6-77db6b951503";
 Preferences prefs;
-constexpr int peers = board::concurrentRadios ? trust::capacity : 1;
+constexpr int peers = board::automaticLinks ? trust::capacity : 1;
 constexpr uint16_t absent = 0xffff;
 struct Connection {
   std::atomic<uint32_t> generation{0};
@@ -94,6 +94,9 @@ struct Reader {
 };
 #ifdef BOARD_HAS_PSRAM
 Reader usb;
+LinkPolicy policy;
+bool plainUsb, usbFeed;
+uint32_t usbSeen;
 #endif
 
 // Authenticate the connection challenge, direction and ordered frame number.
@@ -107,9 +110,8 @@ struct Session {
   Link transport = BLE;
   uint32_t seen = 0, lastSnapshot = 0;
   bool attached() const {
-    return transport == WIFI ||
-           (epoch == connections[index].generation.load() &&
-            connections[index].handle.load() != absent);
+    return transport != BLE || (epoch == connections[index].generation.load() &&
+                                connections[index].handle.load() != absent);
   }
   bool fresh() const {
     return slot >= 0 && attached() && lastSnapshot &&
@@ -131,7 +133,9 @@ struct Session {
   void feed(char c, Link link) {
     if (!ota::accepts(link) || !reader.push(c))
       return;
-    String line = std::move(reader.line);
+    receive(std::move(reader.line), link);
+  }
+  void receive(String line, Link link) {
     if (challenge.length() != 24 || !attached())
       return;
     if (link == BLE &&
@@ -252,9 +256,19 @@ struct Session {
       clients[index].print(wire);
       return;
     }
+    if (link == USB) {
+      if (wire.length() % 64 == 0)
+        wire = wire.substring(0, wire.length() - 1) + " \n";
+      Serial.print(wire);
+      Serial.flush();
+      return;
+    }
     sendBle(index, epoch, wire);
   }
 } ble[peers], wifi[peers];
+#ifdef BOARD_HAS_PSRAM
+Session cable;
+#endif
 String nonce() {
   uint8_t bytes[16];
   esp_fill_random(bytes, sizeof(bytes));
@@ -348,7 +362,7 @@ bool configureNetwork(JsonObjectConst config) {
   if (record.length() > 768 ||
       prefs.putString("network", record) != record.length())
     return false;
-  return board::concurrentRadios || prefs.putBool("preferBLE", false);
+  return board::automaticLinks || prefs.putBool("preferBLE", false);
 }
 bool pairDevice(JsonObjectConst config) {
   const char *k = config["key"] | "";
@@ -367,7 +381,7 @@ bool pairDevice(JsonObjectConst config) {
   prefs.putString("network", "");
   prefs.putString("ssid", name);
   prefs.putString("pass", password);
-  if (!board::concurrentRadios)
+  if (!board::automaticLinks)
     prefs.putBool("preferBLE", false);
   return true;
 }
@@ -393,15 +407,37 @@ static bool startBluetooth() {
 }
 
 bool bluetoothActive() { return queue != nullptr; }
+bool wifiActive() { return WiFi.getMode() != WIFI_OFF; }
 bool networkSaved() { return configured; }
 bool switchRadio() {
-  if (board::concurrentRadios || !configured || pairingOpen() ||
+  if (board::automaticLinks || !configured || pairingOpen() ||
       !prefs.putBool("preferBLE", !bluetoothActive()))
     return false;
   ESP.restart();
   return true;
 }
 
+static bool startWifi() {
+  String name = prefs.getString("ssid", "");
+  String password = prefs.getString("pass", "");
+  String record = prefs.getString("network", "");
+  if (record.length()) {
+    StaticJsonDocument<1024> network;
+    if (deserializeJson(network, record))
+      return false;
+    name = network["ssid"].as<String>();
+    password = network["pass"].as<String>();
+  }
+  if (!name.length())
+    return false;
+  WiFi.persistent(false);
+  if (!WiFi.mode(WIFI_STA))
+    return false;
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(name.c_str(), password.c_str());
+  server.begin();
+  return true;
+}
 bool beginLinks() {
   for (int i = 0; i < peers; ++i) {
     ble[i].index = wifi[i].index = i;
@@ -415,36 +451,18 @@ bool beginLinks() {
 #endif
     return false;
   trust::begin(prefs);
-  String name = prefs.getString("ssid", "");
-  String password = prefs.getString("pass", "");
-  String record = prefs.getString("network", "");
-  if (record.length()) {
-    StaticJsonDocument<1024> network;
-    if (deserializeJson(network, record))
-      return startBluetooth();
-    name = network["ssid"].as<String>();
-    password = network["pass"].as<String>();
-  }
-  configured = name.length() > 0;
-  bool useWifi = configured && (board::concurrentRadios ||
-                                !prefs.getBool("preferBLE", false));
-  if (!useWifi || board::concurrentRadios) {
-    if (!startBluetooth())
-      return false;
-  }
-#ifdef BUDDY_CYD
-  else if (esp_bt_controller_mem_release(ESP_BT_MODE_BTDM) != ESP_OK)
-    return false;
-#endif
-  if (useWifi) {
-    WiFi.persistent(false);
-    if (!WiFi.mode(WIFI_STA))
-      return false;
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(name.c_str(), password.c_str());
-    server.begin();
-  }
+  configured = prefs.getString("network", "").length() ||
+               prefs.getString("ssid", "").length();
+#ifdef BOARD_HAS_PSRAM
+  cable.transport = USB;
   return true;
+#else
+  if (!configured || prefs.getBool("preferBLE", false))
+    return startBluetooth();
+  if (esp_bt_controller_mem_release(ESP_BT_MODE_BTDM) != ESP_OK)
+    return false;
+  return startWifi();
+#endif
 }
 #ifdef BUDDY_DEEP_SLEEP
 void stopLinksForSleep() {
@@ -460,6 +478,12 @@ void stopLinksForSleep() {
 #endif
 void reply(Link link, const String &line) {
   if (link == USB) {
+#ifdef BOARD_HAS_PSRAM
+    if (!plainUsb && (responding == &cable || primary == &cable)) {
+      cable.send(line, USB);
+      return;
+    }
+#endif
     // A full final USB packet can leave the host waiting for the next write.
     // JSON permits trailing whitespace. End each frame with a short packet.
     String frame = line;
@@ -483,14 +507,115 @@ void loseSession(Session &s) {
   }
   s.reset("");
 }
+#ifdef BOARD_HAS_PSRAM
+static bool setRadio(Radio next) {
+  if (policy.radio == next)
+    return true;
+  if (wifiActive()) {
+    WiFi.setAutoReconnect(false);
+    server.end();
+    for (auto &client : clients)
+      client.stop();
+    for (auto &peer : wifi)
+      loseSession(peer);
+    if (!WiFi.mode(WIFI_OFF))
+      return false;
+  }
+  if (bluetoothActive()) {
+    NimBLEDevice::deinit(true);
+    if (NimBLEDevice::getInitialized())
+      return false;
+    for (auto &connection : connections) {
+      connection.handle.store(absent);
+      ++connection.generation;
+    }
+    for (auto &peer : ble)
+      loseSession(peer);
+    vQueueDelete(queue);
+    queue = nullptr;
+  }
+  policy.started(Radio::Off, millis());
+  if ((next == Radio::Bluetooth && !startBluetooth()) ||
+      (next == Radio::Wifi && !startWifi()))
+    return false;
+  policy.started(next, millis());
+  return true;
+}
+LinkMode connectionMode() { return policy.mode; }
+bool chooseConnection(LinkMode mode) {
+  if (pairingOpen() || ota::active() || (mode == LinkMode::Wifi && !configured))
+    return false;
+  if (primary && primary->fresh() && mode != policy.mode) {
+    String change =
+        String("{\"ack\":\"link_mode\",\"mode\":") + int(mode) + "}";
+    primary->send(change, primary->transport);
+  }
+  policy.mode = mode;
+  if (!policy.usbAllowed()) {
+    usbFeed = false;
+    loseSession(cable);
+    linkEnded(USB);
+  }
+  selection.target = -1;
+  if (mode == LinkMode::Auto && policy.radio != Radio::Wifi)
+    policy.hadFeed = true;
+  bool live = primary && primary != &cable && primary->fresh();
+  return setRadio(policy.next(millis(), usbFeed, live, configured, false));
+}
+static void pollPower() {
+  if (usbFeed && (!Serial.isPlugged() || millis() - usbSeen >= 30000)) {
+    usbFeed = false;
+    loseSession(cable);
+    linkEnded(USB);
+  }
+  // Give an attached USB bridge a short head start at boot.
+  if (policy.radio == Radio::Off && millis() < 5000 && Serial.isPlugged())
+    return;
+  bool busy = false;
+  for (auto &session : ble)
+    busy |= session.attached() && millis() - session.seen < 12000;
+  for (auto &session : wifi)
+    busy |= session.challenge.length() && millis() - session.seen < 12000;
+  bool live = primary && primary != &cable && primary->fresh();
+  setRadio(policy.next(millis(), usbFeed, live, configured,
+                       ota::active() || pairingOpen() || (busy && !usbFeed)));
+}
+static void handleUsb(String line) {
+  if (line == "{\"cmd\":\"usb_hello\"}") {
+    if (!policy.usbAllowed() || ota::active() || pairingOpen()) {
+      Serial.println("{\"ack\":\"usb_hello\",\"ok\":false}");
+      return;
+    }
+    if (primary == &cable)
+      loseSession(cable);
+    cable.reset(nonce());
+    Serial.println("{\"ack\":\"usb_hello\",\"nonce\":\"" + cable.challenge +
+                   "\"}");
+    return;
+  }
+  if (line.length() > 24 && line[24] == ':' && line[0] != '{') {
+    if (policy.usbAllowed() && !ota::active())
+      cable.receive(std::move(line), USB);
+    responding = nullptr;
+    return;
+  }
+  plainUsb = true;
+  receiveLine(line, USB);
+  plainUsb = false;
+}
+#else
+LinkMode connectionMode() { return LinkMode::Auto; }
+bool chooseConnection(LinkMode) { return false; }
+#endif
 void pollLinks() {
 #ifdef BOARD_HAS_PSRAM
   for (int i = 0; i < 4096 && Serial.available(); i++) {
     if (usb.push(Serial.read())) {
-      receiveLine(usb.line, USB);
+      handleUsb(std::move(usb.line));
       usb.line = "";
     }
   }
+  pollPower();
 #else
   pollUsb();
 #endif
@@ -566,12 +691,21 @@ int connectedComputer() {
 }
 int pendingComputer() { return selection.target; }
 void selectComputer(int index) {
-  if (board::concurrentRadios && trust::keyAt(index))
+  if (board::automaticLinks && trust::keyAt(index)) {
+#ifdef BOARD_HAS_PSRAM
+    if (index != connectedComputer() &&
+        (usbFeed || policy.mode == LinkMode::Offline ||
+         policy.mode == LinkMode::Cable))
+      chooseConnection(LinkMode::Bluetooth);
+#endif
     selection.select(index, connectedComputer());
+  }
 }
 const char *computerTransport(int index) {
   if (index >= 0 && index == connectedComputer())
-    return primary->transport == BLE ? "BLE" : "Wi-Fi";
+    return primary->transport == USB   ? "USB"
+           : primary->transport == BLE ? "BLE"
+                                       : "Wi-Fi";
   for (int i = 0; i < peers; i++) {
     if (ble[i].slot == index && ble[i].fresh())
       return "BLE";
@@ -582,6 +716,14 @@ const char *computerTransport(int index) {
 }
 int inboundComputer() { return responding ? responding->slot : -1; }
 bool acceptFeed(Link link) {
+#ifdef BOARD_HAS_PSRAM
+  if (link == USB)
+    return policy.usbAllowed() && !pairingOpen() &&
+           (primary == nullptr || primary == &cable || canChangeComputer()) &&
+           (selection.target < 0 || selection.target == inboundComputer());
+  if (usbFeed || policy.mode == LinkMode::Offline)
+    return false;
+#endif
   if (link == USB)
     return true;
   if (!responding)
@@ -595,7 +737,17 @@ bool acceptFeed(Link link) {
 }
 void commitFeed(Link link) {
   if (link == USB) {
+#ifdef BOARD_HAS_PSRAM
+    usbSeen = millis();
+    usbFeed = true;
+    primary = responding;
+    if (primary) {
+      primary->lastSnapshot = usbSeen;
+      selection.commit(primary->slot);
+    }
+#else
     primary = nullptr;
+#endif
     return;
   }
   if (!responding)
@@ -644,6 +796,12 @@ bool revokeComputer(int index) {
   if (!trust::forget(index))
     return false;
   selection.forget(index);
+#ifdef BOARD_HAS_PSRAM
+  if (cable.slot == index) {
+    usbFeed = false;
+    loseSession(cable);
+  }
+#endif
   for (int i = 0; i < peers; i++) {
     if (wifi[i].slot == index) {
       clients[i].stop();

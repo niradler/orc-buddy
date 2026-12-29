@@ -3,7 +3,7 @@
 
 namespace firmware {
 // Increase for each new stable release. Never reuse a published number.
-#define BUDDY_RELEASE 1
+#define BUDDY_RELEASE 2
 #define BUDDY_STRING_IMPL(x) #x
 #define BUDDY_STRING(x) BUDDY_STRING_IMPL(x)
 constexpr uint32_t number = BUDDY_RELEASE;

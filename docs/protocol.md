@@ -56,7 +56,7 @@ Other commands are `answer` with `id` and `choice`, `read` with `id`, and `ping`
 
 The status field `menu_open` is true while Settings covers the underlying `screen`. Check both `menu_open` and `trust_screen` before treating Home as idle. Opening Settings cancels confirmation and resets the current review. A pending response stays visible until it resolves.
 
-USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `wifi`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. All current profiles report `wireless: true` for Bluetooth. All boards support `wifi` and `audio`. The `audio` flag indicates driver initialization. Only Freenove reports battery measurements. On CYD, `concurrent_radios` is false. `ble_active` indicates the current Bluetooth mode, `wifi_saved` means a network is configured, and a nonempty `ip` indicates station association. Saving credentials over authenticated BLE restarts CYD in Wi-Fi mode. Use the Pairing menu to return to BLE without network access.
+USB `{"cmd":"status"}` replies include the compiled `board` environment, `wireless`, `wifi`, `audio`, `touch`, `inverted`, `brightness` and current dimensions. The profile identifies the firmware. It cannot prove which LCD or touch chip is attached. A missing battery reading means that no valid sample is available. All current profiles report `wireless: true` for Bluetooth. All boards support `wifi` and `audio`. The `audio` flag indicates driver initialization. Only Freenove reports battery measurements. Current firmware reports `concurrent_radios: false`. Freenove also reports `auto_link: true`, `wifi_active` for the Wi-Fi controller, and `link_mode` (0 Auto, 1 USB, 2 Bluetooth, 3 Wi-Fi, 4 Disconnect). `ble_active` indicates the current Bluetooth mode, `wifi_saved` means a network is configured, and a nonempty `ip` indicates station association. Saving credentials over authenticated BLE restarts CYD in Wi-Fi mode. Use the Pairing menu to return to BLE without network access.
 
 `active_pc` and `pending_pc` are zero-based computer slots (−1 for none). Status includes `saver`, `battery_sleep` and, on Freenove, `usb_host`. Screen numbers are Home 0, Requests 1, Notifications 2, Confirm 3, Sessions 4, Plans 5 and session details 6.
 
@@ -69,6 +69,12 @@ USB status exposes these additional fields without session names or request cont
 | First session on Home | `focus_state`, `focus_title_len`, `session_tokens`, `session_label`, `cached_tokens`, `cached_label`, `cache_heading`, `cache_hint`, `cache_age` |
 
 USB `sessions` counts displayed rows including history. Snapshot `sessions.total` counts live sessions. `cache_rows` counts rows with measurements.
+
+### Automatic USB on Freenove
+
+On an enrolled native USB port the host sends the exact JSON line `{"cmd":"usb_hello"}`. Buddy returns `{"ack":"usb_hello","nonce":"..."}` with a fresh Base64 challenge or `{"ack":"usb_hello","ok":false}` if USB is disabled. Use the same paired session and sequence numbers as Wi-Fi. The first encrypted status reply must identify the Freenove before sending a snapshot. The host writes up to 512 bytes per burst with 25 ms between bursts. Existing explicit USB tools still use JSON lines.
+
+A manual mode change can send an authenticated `{"ack":"link_mode","mode":2}` notification, using the mode values above. The host closes the previous stream before selecting another. A standby acknowledgment does not establish a live display.
 
 ### Compact radio frames
 

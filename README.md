@@ -12,7 +12,7 @@ All three profiles share the same usage, session, notification and request scree
 | 2.8-inch ESP32 CYD, ILI9341 | `cyd` | USB + Bluetooth or Wi-Fi | 50% brightness, inversion on |
 | 2.8-inch ESP32 CYD, ST7789 (often dual USB) | `cyd-st7789` | USB + Bluetooth or Wi-Fi | 50% brightness, inversion off |
 
-The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch. All boards support USB, Bluetooth, Wi-Fi and the same sound controls. CYD uses one radio at a time. Freenove has capacitive touch, battery readings and concurrent radios. All three profiles support [Bluetooth Low Energy (BLE) pairing](#trust-a-computer-over-bluetooth) and automatic Bluetooth startup on Windows.
+The CYD profiles support classic 4 MB ESP32 boards with XPT2046 resistive touch. All boards support USB, Bluetooth, Wi-Fi and the same sound controls. CYD uses one radio at a time. Freenove has capacitive touch, battery readings and automatic link selection. All three profiles support [Bluetooth Low Energy (BLE) pairing](#trust-a-computer-over-bluetooth) and automatic Bluetooth startup on Windows.
 
 **Updating a Buddy you already use?** Use [USB](#build-firmware-from-source) when a data cable connects it to the computer. Without a data cable, [update over the air](#update-firmware-over-the-air) using its paired Wi-Fi or Bluetooth connection. First installation and recovery require USB.
 
@@ -38,7 +38,7 @@ bun run buddy --device COM3
 
 | Tap on Home | What opens |
 | --- | --- |
-| Usage card | **Plans** lists up to eight subscription windows, including unavailable or signed-out accounts. Tap a row to save it across restarts. Percentages come from the provider. Home falls back to daily tokens when there is no quota data. |
+| Usage card | **Plans** lists up to eight subscription windows, including unavailable or signed-out accounts. Tap a row to save it across restarts. Percentages come from the provider. Home also shows daily tokens when the plan reports 0% and falls back to the daily total without plan data. |
 | Session row | **Sessions** shows five rows per page. Buddy keeps the 15 most recently active sessions and pins waiting and working sessions, even older ones. Tap a row for the title, agent, model, last activity and token usage. |
 | **Requests** | Review and [answer a pending decision](#answer-a-request). You can also tap **View request** in a linked session. |
 | **Notifications** | Browse up to 50 items, unread first. **Review request** opens a linked pending decision. Other unread items offer **Mark read**. |
@@ -113,7 +113,7 @@ Stop any running bridge first. Keep only the target Buddy powered during Bluetoo
 
 Buddy remembers up to four computers. Reconnecting uses the same entry. A legacy **USB computer** entry learns the computer name on its next authenticated wireless feed when the name is unique. Plugging a cable in does not pair a computer.
 
-On Freenove, open **ORC** → **Pairing** to see names and connection status. The active computer is highlighted. Tap a name to switch when its next valid snapshot arrives. Keep using the current feed while the other computer is offline. Tap **Cancel** on the waiting row to stay on the current computer. Tap **…** to manage a computer. On CYD, stop the previous bridge before switching and tap the name to manage it. To revoke access, choose **Forget computer** if shown, then hold **Forget**.
+On Freenove, open **ORC** → **Pairing** to see names and connection status. The active computer is highlighted. Tap a name to switch when its next valid snapshot arrives. When switching from USB to another computer, Buddy releases USB and uses Bluetooth. For another computer on Wi-Fi, choose Wi-Fi first. Tap **Cancel** on the waiting row to stay on the current computer. Tap **…** to manage a computer. On CYD, stop the previous bridge before switching and tap the name to manage it. To revoke access, choose **Forget computer** if shown, then hold **Forget**.
 
 If pairing ends after Buddy saves the computer but before the terminal confirms it, forget that entry and pair again.
 
@@ -122,6 +122,14 @@ The adapter keeps one device key per user in `~/.orc/buddy.key`. Keep it private
 ### Recover access over USB
 
 Run `python radio.py --pair COM3` with the serial bridge stopped. This replaces **all** trusted computers with the USB computer, clears Wi-Fi settings and restarts Buddy. Anyone with physical USB access can do this.
+
+### Choose a connection on Freenove
+
+Open **Settings → Pairing → Connection**. **Auto** starts at every boot. An active USB feed turns both radios off. Otherwise Buddy tries Bluetooth for 40 seconds, then a saved Wi-Fi network for 55 seconds. It keeps the working radio on and the other one off. When a Wi-Fi feed ends it returns to Bluetooth. A charging cable alone does not claim the feed.
+
+**USB**, **Bluetooth** and **Wi-Fi** select just that transport. **Disconnect** stops feeds without forgetting computers or network settings. Tap **Auto** to resume. Adding a computer starts Bluetooth. Select **Auto** again after pairing to use automatic switching.
+
+To enable automatic USB on a computer, stop its bridge, connect the already paired Freenove by data cable, then run `python radio.py --bind-usb COM3` with the verified serial port. Restart the background bridge. It remembers a fingerprint of the USB serial number and authenticates the device using the existing pairing key. Close the background bridge before opening the port in another program.
 
 ### Connect over Wi-Fi
 
@@ -177,11 +185,11 @@ bun run buddy status
 bun run buddy uninstall
 ```
 
-Install starts one background bridge immediately and at each sign-in. On Freenove, add `--wifi <device-ip>` to the install command to start on Wi-Fi and try Bluetooth if the link drops. Omit the flag for Bluetooth only. Include `--project <id>` to restrict the feed. Reinstall with the desired options after moving the checkout, changing interpreters or changing the board address. The startup entry runs as you without storing a password or ORC secret. It contains local paths and optional device IP and project ID. Keep this checkout trusted.
+Install starts one background bridge immediately and at each sign-in. On an enrolled Freenove, add `--wifi <device-ip>` for USB → Bluetooth → Wi-Fi recovery. Without USB enrollment, this flag retains Wi-Fi first with Bluetooth fallback. Omit the flag to skip Wi-Fi. Include `--project <id>` to restrict the feed. Reinstall with the desired options after moving the checkout, changing interpreters or changing the board address. The startup entry runs as you without storing a password or ORC secret. It contains local paths and optional device IP and project ID. Keep this checkout trusted.
 
 Buddy does not need to be nearby. The bridge retries connection errors itself and connects when Buddy appears. Status reports the last authenticated feed acknowledgment and stops reporting online after 30 seconds without one. The latest timestamp, transport, process ID, event, latency and error type are kept in `~/.orc/buddy-status.json`. Uninstall stops the bridge and preserves pairing. The bridge needs the computer awake, the user signed in and ORC available.
 
-**Windows** checks every minute and starts the worker if it has stopped. Duplicate starts are ignored.
+**Windows** checks every minute and starts the worker if it has stopped. Duplicate starts are ignored. If Bluetooth discovery hangs for 45 seconds, the supervisor restarts the worker on the configured Wi-Fi address, or on Bluetooth if no address was provided. This deadline ends before a device connection begins.
 
 **macOS** requires the Xcode Command Line Tools (`xcode-select --install`). Install builds a small **ORC Buddy** app in `~/.orc` because macOS grants Bluetooth access to apps, and adds a LaunchAgent that restarts the worker if it stops. macOS asks for Bluetooth access, and for folder access if the checkout is in Documents, Desktop or Downloads. Allow both. To change them later, open **System Settings → Privacy & Security**. If several Buddies are nearby, the bridge skips the ones that don't answer with this computer's key. While no paired Buddy is in range, a Bluetooth-only bridge scans for 20 seconds, then waits 20 seconds. Logs are in `~/.orc/logs/buddy.log`.
 
