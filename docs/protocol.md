@@ -11,7 +11,7 @@ Run `bun run buddy --help` from this checkout. Use `--device <port>` for USB and
 
 ## Protocol v1
 
-After accepting a snapshot, Buddy sends `{"ack":"snapshot","ok":true}`. The wireless adapter sends one snapshot at a time and keeps only the newest pending update. Action replies take priority. An 18-second stall triggers reconnection. Compact BLE reports authenticated progress every 4096 bytes while a larger frame is in flight. Only an increasing byte count below the frame length extends the stall timer. Progress never renews the displayed inbox or enables a decision. Never replay a decision after a connection loss.
+After accepting a snapshot, Buddy sends `{"ack":"snapshot","ok":true}`. The wireless adapter sends one snapshot at a time and keeps only the newest pending update. Action replies take priority. An 18-second stall triggers reconnection. While the bridge has nothing to send, the adapter requests `status` every ten seconds for up to five minutes. This keeps the link open while ORC is slow to answer and never renews the displayed inbox. Compact BLE reports authenticated progress every 4096 bytes while a larger frame is in flight. Only an increasing byte count below the frame length extends the stall timer. Progress never renews the displayed inbox or enables a decision. Never replay a decision after a connection loss.
 
 Each snapshot carries `v`, Unix seconds `t`, `mood`, `sessions`, `needs_you`, `recent`, `unread` and `tokens_today`. The bridge sends changes and checks the API at ten-second intervals. Frames are limited to 64 KiB. Device commands are validated against the displayed items.
 

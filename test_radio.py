@@ -400,6 +400,66 @@ class ReconnectTest(unittest.IsolatedAsyncioTestCase):
             attempt.assert_awaited_once()
 
 
+class SilentBridgeTest(unittest.IsolatedAsyncioTestCase):
+    async def run_bridge(self, answers_after=None):
+        reader = asyncio.StreamReader()
+        stdout = asyncio.StreamReader()
+        forwarded = []
+        proc = SimpleNamespace(
+            stdout=stdout,
+            stdin=SimpleNamespace(
+                write=forwarded.append, drain=AsyncMock(), close=lambda: None
+            ),
+            wait=AsyncMock(),
+            returncode=None,
+        )
+        args = SimpleNamespace(
+            wifi=None, check=False, project=None, bridge=["fixture"], setup_wifi=False
+        )
+        sent = []
+
+        async def send(data):
+            message = json.loads(data)
+            sent.append(message.get("cmd", "snapshot"))
+            if message.get("cmd") == "status":
+                reader.feed_data(b'{"ack":"status","ok":true}\n')
+                if len(sent) == answers_after:
+                    stdout.feed_data(b'{"sessions":{}}\n')
+            else:
+                reader.feed_data(b'{"ack":"snapshot","ok":true}\n')
+                reader.feed_eof()
+
+        sleep = asyncio.sleep
+        with (
+            patch("radio.KEY"),
+            patch("radio.connect") as connect,
+            patch("radio.Session") as session,
+            patch("radio.asyncio.create_subprocess_exec", return_value=proc),
+            patch("radio.asyncio.sleep", lambda _: sleep(0.001)),
+            patch("builtins.print"),
+        ):
+            connect.return_value.__aenter__.return_value = (b"", reader, send)
+            session.return_value.pack.side_effect = bytes
+            session.return_value.unpack.side_effect = bytes
+            task = asyncio.create_task(relay(args))
+            await asyncio.wait({task}, timeout=0.5)
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        return sent, forwarded
+
+    async def test_keeps_the_link_until_orc_answers(self):
+        sent, forwarded = await self.run_bridge(answers_after=4)
+        self.assertEqual(sent, ["status"] * 4 + ["snapshot"])
+        self.assertEqual(
+            [json.loads(line) for line in forwarded], [{"ack": "snapshot", "ok": True}]
+        )
+
+    async def test_stops_covering_for_a_dead_bridge(self):
+        sent, _ = await self.run_bridge()
+        self.assertEqual(sent, ["status"] * 31)
+
+
 class RadioTest(unittest.TestCase):
     def setUp(self):
         self.key = secrets.token_bytes(32)

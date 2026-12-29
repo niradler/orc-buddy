@@ -108,6 +108,49 @@ class SeveralBuddiesTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args.unpaired, set())
 
 
+class StuckBluetoothTest(unittest.IsolatedAsyncioTestCase):
+    async def gives_up(self, find, client=None):
+        async def attempt():
+            with self.assertRaises(TimeoutError):
+                async with connect(SimpleNamespace(wifi=None)):
+                    pass
+
+        timeout = asyncio.timeout
+        with (
+            patch("radio.BleakScanner.find_device_by_filter", find),
+            patch("radio.BleakClient", client),
+            patch("radio.asyncio.timeout", lambda _: timeout(0.01)),
+        ):
+            task = asyncio.create_task(attempt())
+            done, _ = await asyncio.wait({task}, timeout=1)
+            if not done:
+                task.cancel()
+                self.fail("connect never returned")
+            await task
+
+    async def test_retries_when_a_scan_never_starts(self):
+        async def find(*_, **__):
+            await asyncio.Event().wait()
+
+        await self.gives_up(find)
+
+    async def test_retries_when_a_connection_never_settles(self):
+        class Client:
+            def __init__(self, *_, **__):
+                pass
+
+            async def __aenter__(self):
+                await asyncio.Event().wait()
+
+            async def __aexit__(self, *_):
+                pass
+
+        async def find(*_, **__):
+            return SimpleNamespace(address="paired")
+
+        await self.gives_up(find, Client)
+
+
 @unittest.skipUnless(sys.platform == "darwin", "Requires the macOS Keychain")
 class SigningTest(unittest.TestCase):
     def setUp(self):
