@@ -224,50 +224,56 @@ async def connect(args):
             writer.close()
         return
     unpaired = getattr(args, "unpaired", set())
-    with getattr(args, "scan_guard", contextlib.nullcontext)():
-        device = await BleakScanner.find_device_by_filter(
-            lambda d, a: SERVICE in a.service_uuids and d.address not in unpaired,
-            timeout=getattr(args, "scan_seconds", 30),
-        )
-    if device is None and unpaired:
-        unpaired.clear()
-        raise BuddyUnpaired("Only unpaired Buddies in range")
-    if device is None:
-        raise BuddyAbsent("No Buddy in range")
-    args.device = device.address
-    reader = asyncio.StreamReader(limit=90000)
-    async with BleakClient(
-        device,
-        disconnected_callback=lambda _: reader.feed_eof(),
-        timeout=20,
-        winrt={"use_cached_services": False},
-    ) as client:
-        await client.start_notify(CHANNEL, lambda _, chunk: reader.feed_data(chunk))
-        challenge = bytes(await client.read_gatt_char(HELLO, use_cached=False))
+    scan_seconds = getattr(args, "scan_seconds", 30)
+    async with asyncio.timeout(scan_seconds + 40) as deadline:
+        with getattr(args, "scan_guard", contextlib.nullcontext)():
+            device = await BleakScanner.find_device_by_filter(
+                lambda d, a: SERVICE in a.service_uuids and d.address not in unpaired,
+                timeout=scan_seconds,
+            )
+        if device is None and unpaired:
+            unpaired.clear()
+            raise BuddyUnpaired("Only unpaired Buddies in range")
+        if device is None:
+            raise BuddyAbsent("No Buddy in range")
+        args.device = device.address
+        reader = asyncio.StreamReader(limit=90000)
+        async with BleakClient(
+            device,
+            disconnected_callback=lambda _: reader.feed_eof(),
+            timeout=20,
+            winrt={"use_cached_services": False},
+        ) as client:
+            await client.start_notify(CHANNEL, lambda _, chunk: reader.feed_data(chunk))
+            challenge = bytes(await client.read_gatt_char(HELLO, use_cached=False))
 
-        channel = client.services.get_characteristic(CHANNEL)
-        if channel is None:
-            raise ConnectionError("Buddy channel unavailable")
-        fast = "write-without-response" in channel.properties
+            channel = client.services.get_characteristic(CHANNEL)
+            if channel is None:
+                raise ConnectionError("Buddy channel unavailable")
+            fast = "write-without-response" in channel.properties
 
-        burst = 0
+            burst = 0
 
-        async def send(packet):
-            nonlocal burst
-            width = max(20, min(240, client.mtu_size - 3))
-            if fast:
-                width = min(width, channel.max_write_without_response_size)
-            for i in range(0, len(packet), width):
-                # The board authenticates and acknowledges each complete frame.
-                # Limit bursts so a large inbox cannot overrun its receive queue.
-                await client.write_gatt_char(
-                    channel, packet[i : i + width], response=not fast
-                )
-                burst = (burst + 1) % 8
-                if fast and not burst:
-                    await asyncio.sleep(0.015)
+            async def send(packet):
+                nonlocal burst
+                width = max(20, min(240, client.mtu_size - 3))
+                if fast:
+                    width = min(width, channel.max_write_without_response_size)
+                for i in range(0, len(packet), width):
+                    # The board authenticates and acknowledges each complete frame.
+                    # Limit bursts so a large inbox cannot overrun its receive queue.
+                    await client.write_gatt_char(
+                        channel, packet[i : i + width], response=not fast
+                    )
+                    burst = (burst + 1) % 8
+                    if fast and not burst:
+                        await asyncio.sleep(0.015)
 
-        yield challenge, reader, send
+            deadline.reschedule(None)
+            try:
+                yield challenge, reader, send
+            finally:
+                deadline.reschedule(asyncio.get_running_loop().time() + 10)
 
 
 class Outbox:
@@ -666,6 +672,8 @@ async def relay(args):
                 if message.get("ack") == "progress":
                     outbox.progress(message.get("bytes"))
                     continue
+                if message.get("ack") == "status":
+                    continue
                 if message.get("ack") == "snapshot":
                     if (
                         monitor
@@ -701,6 +709,7 @@ async def relay(args):
 
         outbox = Outbox()
         sending = asyncio.Lock()
+        silent = 0
 
         async def writer():
             while True:
@@ -710,13 +719,28 @@ async def relay(args):
                     for part in frame_parts(line, status.get("ble_chunk")):
                         await asyncio.wait_for(send(session.pack(part)), 18)
 
+        async def heartbeat():
+            nonlocal silent
+            while True:
+                await asyncio.sleep(10)
+                async with sending:
+                    if outbox.deadline is None and silent < 30:
+                        silent += 1
+                        await asyncio.wait_for(
+                            send(session.pack(b'{"cmd":"status"}')), 18
+                        )
+
         async def downstream():
+            nonlocal silent
             while line := await proc.stdout.readline():
+                silent = 0
                 if line.startswith(b"{"):
                     outbox.put(line.strip())
             raise RuntimeError("Bridge exited")
 
-        tasks = [asyncio.create_task(f()) for f in (upstream, downstream, writer)]
+        tasks = [
+            asyncio.create_task(f()) for f in (upstream, downstream, writer, heartbeat)
+        ]
         if (
             getattr(args, "auto_usb", False)
             and not args.usb
